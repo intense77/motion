@@ -880,6 +880,7 @@ async function boot() {
 
   modeSel.addEventListener('change', () => {
     state.mode = modeSel.value;
+    projectDirty = true;
     syncUiFromState();
   });
 
@@ -894,6 +895,9 @@ async function boot() {
       original: null, work: null, stage: null, depth: null,
       mask: null, mask_candidates: [], mask_selected: null, bg_clean: null,
     };
+    lastInpaintedMask = null;
+    bgDirty = false;
+    projectDirty = false;
     resetSelectionState();
   }
   el('file-image').addEventListener('change', (e) => { activeProjectId = null; activeSourceLabel = 'Lokale Datei'; clearServerLayerAssets(); updateModeLine(); loadImageFile(e.target.files[0], 'base'); });
@@ -931,6 +935,7 @@ async function boot() {
   function bindEffectSlider(id, key) {
     el(id).addEventListener('input', () => {
       state.effects[key] = parseFloat(el(id).value);
+      projectDirty = true;
       syncUiFromState();
     });
   }
@@ -941,6 +946,7 @@ async function boot() {
   bindEffectSlider('bg-fill-depth', 'bgFillDepth');
   el('layer-split-enabled').addEventListener('change', (e) => {
     state.effects.layerSplitEnabled = e.target.checked;
+    projectDirty = true;
     syncUiFromState();
   });
   bindEffectSlider('dof-amount', 'dofAmount');
@@ -977,6 +983,7 @@ async function boot() {
       target: [Number(liveCam.target.x.toFixed(3)), Number(liveCam.target.y.toFixed(3)), Number(liveCam.target.z.toFixed(3))],
       fov: liveCam.fov,
     };
+    projectDirty = true;
   });
   el('btn-set-end').addEventListener('click', () => {
     state.keyframes.end = {
@@ -984,6 +991,7 @@ async function boot() {
       target: [Number(liveCam.target.x.toFixed(3)), Number(liveCam.target.y.toFixed(3)), Number(liveCam.target.z.toFixed(3))],
       fov: liveCam.fov,
     };
+    projectDirty = true;
   });
 
   // Ansicht auf einen Fahrplan-Punkt setzen (ohne den State zu ändern)
@@ -1253,6 +1261,9 @@ async function boot() {
   // ---------- Backend-Anbindung (optional; ohne Backend läuft alles offline weiter) ----------
   let activeProjectId = null;
   let isExporting = false; // true, solange der Video-Export Frames rendert (pausiert die Live-Animation)
+  let bgDirty = false; // true, wenn die aktuelle Maske nicht mehr zum geladenen bg_clean passt
+  let lastInpaintedMask = null; // Maskenschlüssel, zu dem das angezeigte bg_clean passt
+  let projectDirty = false; // true, solange es ungespeicherte Änderungen am aktiven Projekt gibt
   let projectMeta = { schema_version: 1, fps: 25, resolution: [1920, 1080] };
 
   const backendStatusEl = el('backend-status');
@@ -1302,10 +1313,19 @@ async function boot() {
     }
     const clearBtn = el('btn-clear-prompts');
     if (clearBtn) clearBtn.disabled = !canInteract || !hasPrompt;
+    const undoPointBtn = el('btn-undo-point');
+    if (undoPointBtn) undoPointBtn.disabled = !(canInteract && selState.points.length > 0);
+    const clearBoxBtn = el('btn-clear-box');
+    if (clearBoxBtn) clearBoxBtn.disabled = !(canInteract && !!selState.box);
     const segBtn = el('btn-run-segment');
     if (segBtn) segBtn.disabled = !canInteract || !hasPrompt;
     const inpBtn = el('btn-run-inpaint');
-    if (inpBtn) inpBtn.disabled = !canInteract || !hasMask;
+    if (inpBtn) {
+      inpBtn.disabled = !canInteract || !hasMask;
+      inpBtn.classList.toggle('is-warning', canInteract && hasMask && (!bgCleanTex || bgDirty));
+    }
+    const dirtyHint = el('bg-dirty-hint');
+    if (dirtyHint) dirtyHint.classList.toggle('hidden', !bgDirty);
     if (maskCandidatesEl) {
       for (const btn of maskCandidatesEl.querySelectorAll('button')) {
         btn.disabled = !canInteract;
@@ -1499,6 +1519,11 @@ async function boot() {
   function setSelectMode(open) {
     if (open && (!activeProjectId || !backendOnline || isExporting)) return;
     selectMode = !!open;
+    if (selectMode && state.playing) {
+      // Overlay braucht ein ruhendes Bild – playback pausieren
+      state.playing = false;
+      if (playBtn) playBtn.textContent = 'Play';
+    }
     if (selectOverlayEl) selectOverlayEl.classList.toggle('hidden', !selectMode);
     updateSegmentControls();
     if (selectMode) {
@@ -1534,16 +1559,18 @@ async function boot() {
     updateSegmentControls();
     setActionStatus('SAM 2.1 berechnet Maske …');
     try {
-      const res = await apiJson(`/api/projects/${encodeURIComponent(pid)}/segment`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          points: selState.points,
-          box: selState.box,
-          multimask: true,
-          feather: 0,
-        }),
-      });
+      const res = await withBusyButton(el('btn-run-segment'), 'Stelle Motiv frei … (~2–6 s)', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/segment`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            points: selState.points,
+            box: selState.box,
+            multimask: true,
+            feather: 0,
+          }),
+        })
+      );
       if (activeProjectId !== pid) return;
       selState.lastScores = Array.isArray(res.scores) ? res.scores : [];
       const proj = await apiJson(`/api/projects/${encodeURIComponent(pid)}`);
@@ -1555,6 +1582,9 @@ async function boot() {
       const newMaskTex = await loadServerTexture(serverFileUrl(pid, state.assets.mask || 'mask.png'));
       if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
       setMaskTexture(newMaskTex);
+      // Neue Maske passt nicht mehr zum alten Hintergrund
+      lastInpaintedMask = null;
+      if (bgCleanTex) bgDirty = true;
       selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
       renderMaskCandidates();
       drawSelectOverlay();
@@ -1576,14 +1606,19 @@ async function boot() {
     updateSegmentControls();
     setActionStatus(`Übernehme Vorschlag ${idx + 1} …`);
     try {
-      const res = await apiJson(`/api/projects/${encodeURIComponent(pid)}/mask/select`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename }),
-      });
+      const candBtn = maskCandidatesEl ? maskCandidatesEl.querySelectorAll('button')[idx] : null;
+      const res = await withBusyButton(candBtn, 'Wechsle …', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/mask/select`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename }),
+        })
+      );
       if (activeProjectId !== pid) return;
       state.assets.mask = res.mask_asset || 'mask.png';
       state.assets.mask_selected = res.mask_selected || filename;
+      const activeMaskKey = state.assets.mask_selected || state.assets.mask;
+      bgDirty = !!bgCleanTex && activeMaskKey !== lastInpaintedMask;
       const newMaskTex = await loadServerTexture(serverFileUrl(pid, state.assets.mask));
       if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
       setMaskTexture(newMaskTex);
@@ -1609,13 +1644,17 @@ async function boot() {
     updateSegmentControls();
     setActionStatus(`LaMa füllt Hintergrund (dilate=${dilate}, feather=${feather}) …`);
     try {
-      const res = await apiJson(`/api/projects/${encodeURIComponent(pid)}/inpaint`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target: 'work', dilate, feather }),
-      });
+      const res = await withBusyButton(el('btn-run-inpaint'), 'Fülle Hintergrund … (~3–10 s)', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/inpaint`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: 'work', dilate, feather }),
+        })
+      );
       if (activeProjectId !== pid) return;
       state.assets.bg_clean = res.bg_clean_asset || 'bg_clean.png';
+      lastInpaintedMask = state.assets.mask_selected || state.assets.mask || null;
+      bgDirty = false;
       const newBgTex = await loadServerTexture(serverFileUrl(pid, state.assets.bg_clean));
       if (activeProjectId !== pid) { newBgTex.dispose(); return; }
       setBgCleanTexture(newBgTex);
@@ -1783,6 +1822,14 @@ async function boot() {
       }
       setMaskTexture(newMaskTex);
       setBgCleanTexture(newBgCleanTex);
+      if (newBgCleanTex) {
+        lastInpaintedMask = state.assets.mask_selected || state.assets.mask || null;
+        bgDirty = false;
+      } else {
+        lastInpaintedMask = null;
+        bgDirty = false;
+      }
+      projectDirty = false;
       resetSelectionState();
       if (newMaskTex && newMaskTex.image) {
         selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
@@ -1821,6 +1868,20 @@ async function boot() {
     }
   }
 
+  // Kleines Lade-Feedback direkt am Button: Text ersetzen + .is-busy-Klasse
+  async function withBusyButton(btn, busyLabel, fn) {
+    if (!btn) return fn();
+    const original = btn.textContent;
+    btn.textContent = busyLabel;
+    btn.classList.add('is-busy');
+    try {
+      return await fn();
+    } finally {
+      btn.textContent = original;
+      btn.classList.remove('is-busy');
+    }
+  }
+
   async function runDepthJob() {
     if (!activeProjectId) {
       setActionStatus('Kein Projekt aktiv – bitte erst ein Projekt laden oder anlegen.', true);
@@ -1831,9 +1892,11 @@ async function boot() {
     btn.disabled = true;
     setActionStatus(`Tiefen-Berechnung läuft (Backend: ${backend}) …`);
     try {
-      const result = await apiJson(
-        `/api/projects/${encodeURIComponent(activeProjectId)}/depth?backend=${encodeURIComponent(backend)}`,
-        { method: 'POST' }
+      const result = await withBusyButton(btn, 'Berechne Tiefe … (~3–8 s)', () =>
+        apiJson(
+          `/api/projects/${encodeURIComponent(activeProjectId)}/depth?backend=${encodeURIComponent(backend)}`,
+          { method: 'POST' }
+        )
       );
       const depthAsset = (result && result.depth_asset) || 'depth_16bit.png';
       state.assets.depth = depthAsset;
@@ -1879,6 +1942,7 @@ async function boot() {
         body: JSON.stringify(body),
       });
       setActionStatus(`Projekt „${activeProjectId}" gespeichert.`);
+      projectDirty = false;
     } catch (err) {
       setActionStatus('Speichern fehlgeschlagen: ' + err.message, true);
     }
@@ -1901,7 +1965,19 @@ async function boot() {
 
   el('btn-refresh-projects').addEventListener('click', refreshProjectList);
   projectSelectEl.addEventListener('change', () => {
+    if (projectDirty && activeProjectId && projectSelectEl.value && projectSelectEl.value !== activeProjectId) {
+      if (!confirm('Es gibt ungespeicherte Änderungen. Trotzdem zu einem anderen Projekt wechseln?')) {
+        projectSelectEl.value = activeProjectId;
+        return;
+      }
+    }
     if (projectSelectEl.value) loadProjectById(projectSelectEl.value);
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (projectDirty && activeProjectId && !isExporting) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
   });
   el('btn-create-project').addEventListener('click', createProjectFromFile);
   el('btn-run-depth').addEventListener('click', runDepthJob);
@@ -1919,6 +1995,20 @@ async function boot() {
     selState.box = null;
     selState.dragStart = null;
     selState.dragCurrent = null;
+    drawSelectOverlay();
+    updateSegmentControls();
+  });
+  el('btn-undo-point').addEventListener('click', () => {
+    const canInteract = backendOnline && !!activeProjectId && !aiJobRunning && !isExporting;
+    if (!canInteract || selState.points.length === 0) return;
+    selState.points.pop();
+    drawSelectOverlay();
+    updateSegmentControls();
+  });
+  el('btn-clear-box').addEventListener('click', () => {
+    const canInteract = backendOnline && !!activeProjectId && !aiJobRunning && !isExporting;
+    if (!canInteract || !selState.box) return;
+    selState.box = null;
     drawSelectOverlay();
     updateSegmentControls();
   });
@@ -2221,6 +2311,7 @@ async function boot() {
       && !!state.effects.layerSplitEnabled
       && !!maskTex
       && !!bgCleanTex
+      && !bgDirty
       && !!baseTex;
     mainMat.uniforms.uMap.value = splitActive ? bgCleanTex : baseTex;
     mainMat.uniforms.uLayerSplit.value = splitActive ? 1.0 : 0.0;
