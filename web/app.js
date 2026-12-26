@@ -884,6 +884,18 @@ async function boot() {
     syncUiFromState();
   });
 
+  // Markierungsfarbe der Masken-Vorschau umschalten (grün ↔ magenta)
+  const tintSel = el('mask-tint-color');
+  if (tintSel) {
+    tintSel.addEventListener('change', () => {
+      maskTintColor = (tintSel.value === 'magenta') ? 'magenta' : 'green';
+      if (maskTex && maskTex.image) {
+        selState.maskTintCanvas = buildMaskTintCanvas(maskTex.image);
+      }
+      drawSelectOverlay();
+    });
+  }
+
   document.querySelectorAll('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
   });
@@ -1280,6 +1292,7 @@ async function boot() {
   let backendOnline = false;
   let aiJobRunning = false;
   let selectMode = false;
+  let maskTintColor = 'green'; // Markierungsfarbe für die Masken-Vorschau ('green' | 'magenta')
   const selState = {
     tool: 'box',
     points: [],
@@ -1347,9 +1360,15 @@ async function boot() {
     for (let i = 0; i < d.length; i += 4) {
       const v = d[i];
       if (v > 20) {
-        d[i] = 40;
-        d[i + 1] = 225;
-        d[i + 2] = 90;
+        if (maskTintColor === 'magenta') {
+          d[i] = 235;
+          d[i + 1] = 50;
+          d[i + 2] = 180;
+        } else {
+          d[i] = 40;
+          d[i + 1] = 225;
+          d[i + 2] = 90;
+        }
         d[i + 3] = Math.round((v / 255) * 120);
       } else {
         d[i + 3] = 0;
@@ -1370,10 +1389,10 @@ async function boot() {
       const btn = document.createElement('button');
       btn.type = 'button';
       const sc = selState.lastScores[idx];
-      btn.textContent = typeof sc === 'number'
-        ? `${idx + 1} (${sc.toFixed(2)})`
-        : `Vorschlag ${idx + 1}`;
-      btn.title = filename;
+      btn.textContent = `Vorschlag ${idx + 1}`;
+      btn.title = (typeof sc === 'number')
+        ? `Vorschlag ${idx + 1} – Bewertung: ${sc.toFixed(2)} (${filename})`
+        : filename;
       btn.classList.toggle('is-active', filename === selected);
       btn.addEventListener('click', () => selectMaskCandidate(idx, filename));
       maskCandidatesEl.appendChild(btn);
@@ -1461,14 +1480,20 @@ async function boot() {
     }
 
     ctx.save();
-    ctx.fillStyle = 'rgba(12,14,17,0.78)';
-    ctx.fillRect(10, 10, 320, 24);
-    ctx.fillStyle = '#e6eaf0';
-    ctx.font = '11px monospace';
+    ctx.font = '12px sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const boxTxt = selState.box ? ' · Box' : '';
-    ctx.fillText(`work ${iw}×${ih} · ${selState.points.length} Pkt.${boxTxt} · Rechtsklick = −`, 18, 22);
+    const mainTxt = `Rahmen locker bis zur Boden-/Wasserkante ziehen · ${selState.points.length} Pkt.${boxTxt}`;
+    const hintTxt = ' · Korrektur: +/− oder Rechtsklick';
+    // Hinweis nur anhängen, wenn genug Breite im Overlay ist
+    let headTxt = mainTxt;
+    if (ctx.measureText(mainTxt + hintTxt).width + 20 <= cw) headTxt = mainTxt + hintTxt;
+    const headW = ctx.measureText(headTxt).width;
+    ctx.fillStyle = 'rgba(12,14,17,0.78)';
+    ctx.fillRect(10, 10, headW + 20, 24);
+    ctx.fillStyle = '#e6eaf0';
+    ctx.fillText(headTxt, 20, 22);
     ctx.restore();
   }
 
@@ -1557,7 +1582,7 @@ async function boot() {
     const pid = activeProjectId;
     aiJobRunning = true;
     updateSegmentControls();
-    setActionStatus('SAM 2.1 berechnet Maske …');
+    setActionStatus('Motiv wird freigestellt …');
     try {
       const res = await withBusyButton(el('btn-run-segment'), 'Stelle Motiv frei … (~2–6 s)', () =>
         apiJson(`/api/projects/${encodeURIComponent(pid)}/segment`, {
@@ -1590,9 +1615,9 @@ async function boot() {
       drawSelectOverlay();
       const pct = typeof res.mask_ratio === 'number' ? (res.mask_ratio * 100).toFixed(1) : '?';
       const idx = typeof res.selected_index === 'number' ? res.selected_index + 1 : 1;
-      setActionStatus(`Maske erstellt (${pct} %, Vorschlag ${idx}). Overlay bleibt für Korrekturen offen.`);
+      setActionStatus(`Motiv freigestellt (${pct} % abgedeckt, Vorschlag ${idx}). Die Vorschau bleibt für Korrekturen offen.`);
     } catch (err) {
-      setActionStatus('Segmentierung fehlgeschlagen: ' + err.message, true);
+      setActionStatus('Motiv konnte nicht freigestellt werden: ' + err.message, true);
     } finally {
       aiJobRunning = false;
       updateSegmentControls();
@@ -1625,10 +1650,10 @@ async function boot() {
       selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
       renderMaskCandidates();
       drawSelectOverlay();
-      const inpaintHint = bgCleanTex ? ' Für ein passendes Loch ggf. „Hintergrund füllen (LaMa)“ neu starten.' : '';
-      setActionStatus(`Vorschlag ${idx + 1} (${state.assets.mask_selected}) aktiv.${inpaintHint}`);
+      const inpaintHint = bgCleanTex ? ' Für ein passendes Loch im Hintergrund ggf. „Hintergrund füllen“ neu starten.' : '';
+      setActionStatus(`Vorschlag ${idx + 1} ist jetzt aktiv.${inpaintHint}`);
     } catch (err) {
-      setActionStatus('Masken-Wechsel fehlgeschlagen: ' + err.message, true);
+      setActionStatus('Vorschlag konnte nicht übernommen werden: ' + err.message, true);
     } finally {
       aiJobRunning = false;
       updateSegmentControls();
@@ -1642,7 +1667,7 @@ async function boot() {
     const feather = parseInt(el('inpaint-feather').value, 10) || 0;
     aiJobRunning = true;
     updateSegmentControls();
-    setActionStatus(`LaMa füllt Hintergrund (dilate=${dilate}, feather=${feather}) …`);
+    setActionStatus('Hintergrund wird gefüllt …');
     try {
       const res = await withBusyButton(el('btn-run-inpaint'), 'Fülle Hintergrund … (~3–10 s)', () =>
         apiJson(`/api/projects/${encodeURIComponent(pid)}/inpaint`, {
@@ -1660,10 +1685,17 @@ async function boot() {
       setBgCleanTexture(newBgTex);
       setSelectMode(false);
       const px = typeof res.inpainted_pixels === 'number' ? res.inpainted_pixels : '?';
-      const modeHint = state.mode === 'document' ? ' (Wechsle auf Foto 2.5D für 2-Ebenen-Vorschau.)' : '';
-      setActionStatus(`Hintergrund gefüllt (${px} px).${modeHint}`);
+      console.debug(`[inpaint] dilate=${dilate}, feather=${feather}, pixels=${px}`);
+      setActionStatus('Hintergrund ist bereit.');
+      if (state.mode === 'document') {
+        if (confirm('Hintergrund ist bereit. Jetzt auf „Foto 2.5D-Parallax“ umschalten, damit der 3D-Effekt sichtbar wird?')) {
+          state.mode = 'photo_parallax';
+          projectDirty = true;
+          syncUiFromState();
+        }
+      }
     } catch (err) {
-      setActionStatus('Inpainting fehlgeschlagen: ' + err.message, true);
+      setActionStatus('Hintergrund konnte nicht gefüllt werden: ' + err.message, true);
     } finally {
       aiJobRunning = false;
       updateSegmentControls();
@@ -1739,8 +1771,12 @@ async function boot() {
       for (const p of projects) {
         const opt = document.createElement('option');
         opt.value = p.id;
+        // Vorhandene Felder laut bestehendem Code: p.id, p.mode, p.duration.
+        // p.name defensiv bevorzugen, ID bleibt Fallback und steht im Tooltip.
+        const label = p.name || p.id;
         const dur = (typeof p.duration === 'number') ? ` · ${p.duration.toFixed(1)} s` : '';
-        opt.textContent = `${p.id}${p.mode ? ' · ' + p.mode : ''}${dur}`;
+        opt.textContent = `${label}${p.mode ? ' · ' + p.mode : ''}${dur}`;
+        opt.title = p.id;
         projectSelectEl.appendChild(opt);
       }
       setBackendStatus(`Backend online · ${projects.length} Projekt(e)`);
@@ -1890,7 +1926,7 @@ async function boot() {
     const backend = el('depth-backend').value || 'auto';
     const btn = el('btn-run-depth');
     btn.disabled = true;
-    setActionStatus(`Tiefen-Berechnung läuft (Backend: ${backend}) …`);
+    setActionStatus('Tiefen-Berechnung läuft …');
     try {
       const result = await withBusyButton(btn, 'Berechne Tiefe … (~3–8 s)', () =>
         apiJson(
@@ -1906,7 +1942,8 @@ async function boot() {
       } catch (_) { /* Tiefenkarte bleibt wie sie ist */ }
       const used = (result && result.backend_used) ? result.backend_used : backend;
       const device = (result && result.device) ? ` auf ${result.device}` : '';
-      setActionStatus(`Tiefe berechnet (Backend: ${used}${device}).`);
+      console.debug(`[depth] Backend: ${used}${device}`);
+      setActionStatus('Tiefe wurde berechnet.');
     } catch (err) {
       setActionStatus('Tiefen-Berechnung fehlgeschlagen: ' + err.message, true);
     } finally {
