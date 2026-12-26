@@ -184,6 +184,21 @@
       font-weight: 600;
       background: #2d2920;
     }
+    .warning-box {
+      border: 1px solid var(--accent);
+      background: rgba(217, 160, 67, 0.12);
+      color: var(--accent);
+      border-radius: 4px;
+      padding: 6px 8px;
+      margin: 4px 0;
+    }
+    button.is-warning {
+      border-color: var(--accent);
+      background: #3a2f1c;
+      color: var(--accent);
+      font-weight: 600;
+    }
+    button.is-busy { cursor: wait; opacity: 0.85; }
     #safe-frame {
       position: absolute;
       pointer-events: none;
@@ -284,12 +299,26 @@
     .mono { font-variant-numeric: tabular-nums; color: var(--text); font-size: 11px; }
     .status-line { font-size: 11px; color: var(--muted); line-height: 1.45; word-break: break-word; }
     .status-line.error { color: var(--danger); }
+    .status-line.warning { color: var(--accent); }
+    #action-status { min-height: 1.35em; }
+    .sidebar-sticky {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: -14px -14px 0 -14px;
+      padding: 14px 14px 8px;
+    }
     .hidden { display: none; }
   </style>
 </head>
 <body>
   <div class="layout">
     <aside>
+      <div class="sidebar-sticky">
       <div class="sidebar-header">
         <h1>docu-motion</h1>
         <p class="subtitle">Three.js-Stage · Backend optional</p>
@@ -303,6 +332,9 @@
         <button type="button" class="tab-btn" data-tab="look">3. Look</button>
         <button type="button" class="tab-btn" data-tab="export">4. Export</button>
       </nav>
+
+      <div id="action-status" class="status-line"></div>
+      </div><!-- /.sidebar-sticky -->
 
       <section id="tab-source" class="tab-panel">
       <fieldset>
@@ -349,6 +381,10 @@
           <button type="button" data-tool="neg" disabled>- Punkt</button>
           <button type="button" id="btn-clear-prompts" disabled>Leeren</button>
         </div>
+        <div class="tool-row">
+          <button type="button" id="btn-undo-point" disabled>Punkt zurück</button>
+          <button type="button" id="btn-clear-box" disabled>Rahmen löschen</button>
+        </div>
         <button type="button" id="btn-run-segment" class="btn-block" disabled>Maske berechnen (SAM 2.1)</button>
         <div id="mask-candidates" class="cand-row"></div>
         <p class="control-help">Die folgenden Regler wirken erst beim Klick auf „Hintergrund füllen (LaMa)“ und ändern nur den Hintergrund (bg_clean.png), nicht die Vordergrund-Maske.</p>
@@ -358,6 +394,7 @@
         <label><span class="row"><span>LaMa-Übergang glätten (px)</span><span id="val-feather" class="mono">4</span></span>
           <input id="inpaint-feather" type="range" min="0" max="20" step="1" value="4" />
         </label>
+        <p id="bg-dirty-hint" class="control-help warning-box hidden">Die Maske wurde geändert – bitte den Hintergrund neu auffüllen.</p>
         <button type="button" id="btn-run-inpaint" class="btn-block" disabled>Hintergrund füllen (LaMa)</button>
       </fieldset>
 
@@ -372,8 +409,6 @@
         </label>
         <p class="control-help">Dokumenten-Modus: der Ausschnitt schwebt als 3D-Ebene. Foto-Modus: ganzes Bild mit Parallax-Tiefe.</p>
       </fieldset>
-
-      <div id="action-status" class="status-line"></div>
 
       <details>
         <summary>Lokale Dateien &amp; Demo (ohne Backend)</summary>
