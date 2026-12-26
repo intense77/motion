@@ -7,7 +7,8 @@ als eigenständiger Subprozess:
         --input <bild> --output <maske_8bit.png> \
         [--points '[[x, y, 1], ...]'] [--box 'x1,y1,x2,y2'] \
         [--model-path <ckpt>] [--config <hydra-config>] [--device cuda:0|cpu] \
-        [--multimask] [--candidates-dir <ordner>] [--feather <px>]
+        [--multimask] [--candidates-dir <ordner>] [--feather <px>] \
+        [--min-speckle-ratio <0..1>] [--min-hole-ratio <0..1>] [--close-px <px>]
 
 Ausgabe-Konvention (passend zu ``web/app.js`` und LaMa-Inpainting):
 8-Bit-Einzelkanal-PNG, ``0`` = Hintergrund, ``255`` = Motiv. Standard ist
@@ -157,6 +158,61 @@ def _clip_box(box: list[float], width: int, height: int) -> list[float]:
     return [x1, y1, x2, y2]
 
 
+def _clean_binary_mask(
+    mask_u8: Any,
+    *,
+    min_speckle_ratio: float = 0.0003,
+    min_hole_ratio: float = 0.003,
+    close_px: int = 5,
+) -> Any:
+    """Bereinigt eine 8-Bit-Binärmaske (0/255): Sprenkel -> innere Löcher -> Closing.
+
+    Lazy-Imports halten ``--help`` frei von cv2/numpy. Jeder Schritt lässt sich
+    einzeln mit ``0`` deaktivieren.
+    """
+    import cv2
+    import numpy as np
+
+    binary = (np.asarray(mask_u8) > 127).astype(np.uint8) * 255
+    total = binary.size
+    if total == 0 or not np.any(binary):
+        return binary
+
+    # 1. Isolierte weiße Sprenkel entfernen (Maske niemals komplett leeren).
+    min_speckle_px = int(round(total * min_speckle_ratio)) if min_speckle_ratio > 0 else 0
+    if min_speckle_px > 0:
+        num, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+        if num > 1:
+            keep = np.zeros(num, dtype=np.uint8)
+            for lbl in range(1, num):
+                if stats[lbl, cv2.CC_STAT_AREA] >= min_speckle_px:
+                    keep[lbl] = 255
+            if np.any(keep):
+                binary = keep[labels]
+
+    # 2. Geschlossene innere Löcher bis min_hole_px füllen (Rand-Hintergrund bleibt offen).
+    min_hole_px = int(round(total * min_hole_ratio)) if min_hole_ratio > 0 else 0
+    if min_hole_px > 0:
+        inv = 255 - binary
+        num, labels, stats, _ = cv2.connectedComponentsWithStats(inv, connectivity=8)
+        if num > 1:
+            border = np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]])
+            border_labels = set(np.unique(border).tolist())
+            fill = np.zeros(num, dtype=bool)
+            for lbl in range(1, num):
+                if lbl not in border_labels and stats[lbl, cv2.CC_STAT_AREA] <= min_hole_px:
+                    fill[lbl] = True
+            binary[fill[labels]] = 255
+
+    # 3. Dezentes Schließen kleiner Kerben und Kantenrisse.
+    if close_px > 0:
+        k = close_px if close_px % 2 == 1 else close_px + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
+
+    return binary
+
+
 def run_sam_job(
     input_path: str | Path,
     output_path: str | Path,
@@ -168,6 +224,9 @@ def run_sam_job(
     multimask: bool = False,
     candidates_dir: Optional[str | Path] = None,
     feather: int = 0,
+    min_speckle_ratio: float = 0.0003,
+    min_hole_ratio: float = 0.003,
+    close_px: int = 5,
 ) -> dict[str, Any]:
     """SAM-2.1-Segmentierung ausführen. Gibt ein Ergebnis-Dictionary zurück.
 
@@ -181,6 +240,12 @@ def run_sam_job(
     if not points and not box:
         _log("[sam_worker] FEHLER: Mindestens ein Prompt erforderlich: --points oder --box.")
         sys.exit(EXIT_BACKEND_MISSING)
+    if not math.isfinite(min_speckle_ratio) or not (0.0 <= min_speckle_ratio <= 1.0):
+        raise ValueError(f"--min-speckle-ratio muss zwischen 0 und 1 liegen, nicht {min_speckle_ratio!r}.")
+    if not math.isfinite(min_hole_ratio) or not (0.0 <= min_hole_ratio <= 1.0):
+        raise ValueError(f"--min-hole-ratio muss zwischen 0 und 1 liegen, nicht {min_hole_ratio!r}.")
+    if close_px < 0:
+        raise ValueError(f"--close-px darf nicht negativ sein, nicht {close_px!r}.")
 
     input_path = Path(input_path)
     output_path = Path(output_path)
@@ -322,18 +387,29 @@ def run_sam_job(
             return cv2.GaussianBlur(mask_u8, (ksize, ksize), 0)
         return mask_u8
 
+    # Jeden Kandidaten genau einmal binär bereinigen (vor eventuellem --feather).
+    cleaned_masks = [
+        _clean_binary_mask(
+            _to_uint8(masks_np[i]),
+            min_speckle_ratio=min_speckle_ratio,
+            min_hole_ratio=min_hole_ratio,
+            close_px=close_px,
+        )
+        for i in range(masks_np.shape[0])
+    ]
+
     # Kandidatenmasken bei --multimask zusätzlich ablegen.
     candidates: list[str] = []
     if candidates_dir is not None:
         cdir = Path(candidates_dir)
         cdir.mkdir(parents=True, exist_ok=True)
-        for i in range(masks_np.shape[0]):
+        for i, mask_u8 in enumerate(cleaned_masks):
             path = cdir / f"mask_{i}.png"
-            cv2.imwrite(str(path), _apply_feather(_to_uint8(masks_np[i])))
+            cv2.imwrite(str(path), _apply_feather(mask_u8))
             candidates.append(str(path))
 
     # Ausgewählte Maske (höchster Score) nach --output schreiben.
-    final_mask = _apply_feather(_to_uint8(masks_np[best_index]))
+    final_mask = _apply_feather(cleaned_masks[best_index])
     cv2.imwrite(str(output_path), final_mask)
 
     mask_pixels = int(np.count_nonzero(final_mask))
@@ -354,6 +430,11 @@ def run_sam_job(
         "mask_ratio": mask_ratio,
         "output": str(output_path),
         "candidates": candidates,
+        "cleanup": {
+            "min_speckle_ratio": float(min_speckle_ratio),
+            "min_hole_ratio": float(min_hole_ratio),
+            "close_px": int(close_px),
+        },
     }
     print(json.dumps(result, ensure_ascii=False))
     return result
@@ -412,6 +493,24 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Gaussian-Alpha-Blende am Rand in Pixeln (Default 0 = harte binäre Maske).",
     )
+    parser.add_argument(
+        "--min-speckle-ratio",
+        type=float,
+        default=0.0003,
+        help="Mindestfläche isolierter Maskeninseln als Bildanteil (Default 0.0003; 0 = aus).",
+    )
+    parser.add_argument(
+        "--min-hole-ratio",
+        type=float,
+        default=0.003,
+        help="Maximalfläche geschlossener innerer Löcher zum Füllen als Bildanteil (Default 0.003; 0 = aus).",
+    )
+    parser.add_argument(
+        "--close-px",
+        type=int,
+        default=5,
+        help="Elliptischer Kernel für MORPH_CLOSE gegen Kantenrisse in Pixeln (Default 5; 0 = aus).",
+    )
     return parser
 
 
@@ -429,6 +528,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             multimask=args.multimask,
             candidates_dir=args.candidates_dir,
             feather=args.feather,
+            min_speckle_ratio=args.min_speckle_ratio,
+            min_hole_ratio=args.min_hole_ratio,
+            close_px=args.close_px,
         )
     except FileNotFoundError as exc:
         _log(f"[sam_worker] FEHLER: {exc}")

@@ -162,6 +162,28 @@
       cursor: grab;
     }
     #stage:active { cursor: grabbing; }
+    #select-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #0c0e11;
+      pointer-events: auto;
+      cursor: crosshair;
+      z-index: 20;
+    }
+    #select-overlay.hidden { display: none; }
+    .tool-row { display: flex; gap: 4px; flex-wrap: wrap; }
+    .tool-row button { flex: 1 1 auto; padding: 5px 6px; white-space: nowrap; }
+    .cand-row { display: flex; gap: 4px; flex-wrap: wrap; }
+    .cand-row button { flex: 1 1 0; padding: 5px 4px; font-size: 11px; white-space: nowrap; }
+    button.is-active {
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+      background: #2d2920;
+    }
     #safe-frame {
       position: absolute;
       pointer-events: none;
@@ -317,6 +339,28 @@
         <button type="button" id="btn-run-depth" class="btn-block" disabled>Tiefe berechnen</button>
       </fieldset>
 
+      <fieldset id="segment-fieldset">
+        <legend>Motiv freistellen (SAM 2.1 / LaMa)</legend>
+        <p class="control-help">Motiv im 2D-Auswahl-Modus per Box oder Klick markieren, Maske berechnen und danach optional den Hintergrund füllen.</p>
+        <button type="button" id="btn-toggle-select" class="btn-block" disabled>Auswahl-Modus öffnen</button>
+        <div class="tool-row">
+          <button type="button" data-tool="box" class="is-active" disabled>Box ziehen</button>
+          <button type="button" data-tool="pos" disabled>+ Punkt</button>
+          <button type="button" data-tool="neg" disabled>- Punkt</button>
+          <button type="button" id="btn-clear-prompts" disabled>Leeren</button>
+        </div>
+        <button type="button" id="btn-run-segment" class="btn-block" disabled>Maske berechnen (SAM 2.1)</button>
+        <div id="mask-candidates" class="cand-row"></div>
+        <p class="control-help">Die folgenden Regler wirken erst beim Klick auf „Hintergrund füllen (LaMa)“ und ändern nur den Hintergrund (bg_clean.png), nicht die Vordergrund-Maske.</p>
+        <label><span class="row"><span>LaMa-Loch erweitern (px)</span><span id="val-dilate" class="mono">10</span></span>
+          <input id="inpaint-dilate" type="range" min="0" max="30" step="1" value="10" />
+        </label>
+        <label><span class="row"><span>LaMa-Übergang glätten (px)</span><span id="val-feather" class="mono">4</span></span>
+          <input id="inpaint-feather" type="range" min="0" max="20" step="1" value="4" />
+        </label>
+        <button type="button" id="btn-run-inpaint" class="btn-block" disabled>Hintergrund füllen (LaMa)</button>
+      </fieldset>
+
       <fieldset>
         <legend>Darstellung</legend>
         <label>
@@ -405,6 +449,15 @@
         </label>
         <label><span class="row"><span>Tiefenkurve (Vordergrund)</span><span id="val-dc" class="mono"></span></span>
           <input id="depth-curve" type="range" min="0.00" max="1.00" step="0.05" value="0.00" />
+        </label>
+        <label class="row-inline" style="margin-top: 4px;">
+          <input id="layer-split-enabled" type="checkbox" checked /> 2-Ebenen-Modus (Maske + LaMa)
+        </label>
+        <label><span class="row"><span>Ebene vorheben</span><span id="val-fglift" class="mono"></span></span>
+          <input id="fg-lift" type="range" min="0.00" max="0.15" step="0.005" value="0.03" />
+        </label>
+        <label><span class="row"><span>Hintergrund-Tiefe im Loch</span><span id="val-bgfill" class="mono"></span></span>
+          <input id="bg-fill-depth" type="range" min="0.00" max="1.00" step="0.02" value="0.15" />
         </label>
       </fieldset>
 
@@ -504,6 +557,7 @@
     <main>
       <div id="stage-wrap">
         <canvas id="stage"></canvas>
+        <canvas id="select-overlay" class="hidden"></canvas>
         <div id="safe-frame"><div id="safe-frame-label"></div></div>
         <svg id="cutout-overlay" aria-hidden="true">
           <polygon id="cutout-poly-bg" points="" />

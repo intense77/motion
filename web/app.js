@@ -207,6 +207,9 @@ const MAIN_VERT = `
   uniform float uParallaxStrength;
   uniform float uEdgeGuard;
   uniform float uDepthCurve;
+  uniform sampler2D uMaskMap;
+  uniform float uLayerSplit;
+  uniform float uBgFillDepth;
   varying vec2 vUv;
 
   void main() {
@@ -220,9 +223,71 @@ const MAIN_VERT = `
     float d = clamp(depth, 0.0, 1.0);
     float curved = (0.25 * d) / (0.25 + (1.0 - d));
     depth = mix(d, curved, clamp(uDepthCurve, 0.0, 1.0));
+    if (uLayerSplit > 0.5) {
+      float bgMask = smoothstep(0.15, 0.65, texture2D(uMaskMap, uv).r);
+      depth = mix(depth, clamp(uBgFillDepth, 0.0, 1.0), bgMask);
+    }
     vec3 displaced = position;
     displaced.z += (depth - 0.5) * uParallaxStrength * uIsParallax * edge;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+  }
+`;
+
+const FG_VERT = `
+  uniform sampler2D uDepthMap;
+  uniform float uIsParallax;
+  uniform float uParallaxStrength;
+  uniform float uEdgeGuard;
+  uniform float uDepthCurve;
+  uniform float uFgLift;
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    float g = max(uEdgeGuard, 0.001);
+    float edge = smoothstep(0.0, g, uv.x)
+               * smoothstep(0.0, g, 1.0 - uv.x)
+               * smoothstep(0.0, g, uv.y)
+               * smoothstep(0.0, g, 1.0 - uv.y);
+    float d = clamp(texture2D(uDepthMap, uv).r, 0.0, 1.0);
+    float curved = (0.25 * d) / (0.25 + (1.0 - d));
+    float depth = mix(d, curved, clamp(uDepthCurve, 0.0, 1.0));
+    vec3 displaced = position;
+    displaced.z += (depth - 0.5) * uParallaxStrength * uIsParallax * edge + uFgLift * edge;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+  }
+`;
+
+const FG_FRAG = `
+  uniform sampler2D uMap;
+  uniform sampler2D uMaskMap;
+  uniform float uGrainAmount;
+  uniform float uGrainSize;
+  uniform float uVignetteAmount;
+  uniform float uTime;
+  varying vec2 vUv;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  void main() {
+    float m = texture2D(uMaskMap, vUv).r;
+    float alpha = smoothstep(0.15, 0.85, m);
+    if (alpha < 0.02) discard;
+    vec3 col = texture2D(uMap, vUv).rgb;
+
+    float vigDist = length((vUv - 0.5) * vec2(1.05, 1.0));
+    col *= 1.0 - smoothstep(0.42, 0.96, vigDist) * uVignetteAmount;
+
+    vec2 grainCell = floor(gl_FragCoord.xy / max(uGrainSize, 1.0));
+    float seed = mod(floor(uTime * 12.0), 1024.0);
+    float grain = (hash21(grainCell + vec2(seed * 17.13, seed * 31.71)) - 0.5) * uGrainAmount;
+    col += grain;
+
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), alpha);
   }
 `;
 
@@ -406,6 +471,9 @@ async function boot() {
       parallaxStrength: 0.11,
       edgeGuard: 0.05,
       depthCurve: 0.0,
+      layerSplitEnabled: true,
+      fgLift: 0.03,
+      bgFillDepth: 0.15,
       dofAmount: 0.014,
       dimStrength: 0.46,
       grainAmount: 0.05,
@@ -423,7 +491,10 @@ async function boot() {
 
   let baseTex = null;
   let depthTex = null;
+  let maskTex = null;
+  let bgCleanTex = null;
   let mainMesh = null;
+  let fgMesh = null;
   let cutoutMesh = null;
   let shadowMesh = null;
   let planeW = state.aspect;
@@ -439,6 +510,9 @@ async function boot() {
       uParallaxStrength: { value: state.effects.parallaxStrength },
       uEdgeGuard: { value: state.effects.edgeGuard },
       uDepthCurve: { value: state.effects.depthCurve },
+      uMaskMap: { value: null },
+      uLayerSplit: { value: 0.0 },
+      uBgFillDepth: { value: state.effects.bgFillDepth },
       uAspect: { value: state.aspect },
       uHighlightRect: { value: new THREE.Vector4(...rectToUvVec4(state.cutout)) },
       uHighlightEnabled: { value: 1.0 },
@@ -478,6 +552,39 @@ async function boot() {
     uniforms: { uOpacity: { value: 0.0 } },
   });
 
+  const fgMat = new THREE.ShaderMaterial({
+    vertexShader: FG_VERT,
+    fragmentShader: FG_FRAG,
+    transparent: true,
+    depthWrite: true,
+    uniforms: {
+      uMap: { value: null },
+      uMaskMap: { value: null },
+      uDepthMap: { value: null },
+      uIsParallax: { value: 0.0 },
+      uParallaxStrength: { value: state.effects.parallaxStrength },
+      uEdgeGuard: { value: state.effects.edgeGuard },
+      uDepthCurve: { value: state.effects.depthCurve },
+      uFgLift: { value: state.effects.fgLift },
+      uGrainAmount: { value: state.effects.grainAmount },
+      uGrainSize: { value: 1.5 },
+      uVignetteAmount: { value: state.effects.vignetteAmount },
+      uTime: { value: 0.0 },
+    },
+  });
+
+  function setMaskTexture(newTex) {
+    if (maskTex && maskTex !== newTex) maskTex.dispose();
+    maskTex = newTex || null;
+    mainMat.uniforms.uMaskMap.value = maskTex;
+    fgMat.uniforms.uMaskMap.value = maskTex;
+  }
+
+  function setBgCleanTexture(newTex) {
+    if (bgCleanTex && bgCleanTex !== newTex) bgCleanTex.dispose();
+    bgCleanTex = newTex || null;
+  }
+
   function makeCanvasTexture(canvasEl) {
     const tex = new THREE.CanvasTexture(canvasEl);
     tex.minFilter = THREE.LinearFilter;
@@ -495,11 +602,20 @@ async function boot() {
       scene.remove(mainMesh);
       mainMesh.geometry.dispose();
     }
+    if (fgMesh) {
+      scene.remove(fgMesh);
+      fgMesh.geometry.dispose();
+    }
     planeH = 1.0;
     planeW = state.aspect;
     const geo = new THREE.PlaneGeometry(planeW, planeH, 128, 128);
     mainMesh = new THREE.Mesh(geo, mainMat);
     scene.add(mainMesh);
+    const fgGeo = new THREE.PlaneGeometry(planeW, planeH, 128, 128);
+    fgMesh = new THREE.Mesh(fgGeo, fgMat);
+    fgMesh.renderOrder = 2;
+    fgMesh.visible = false;
+    scene.add(fgMesh);
     mainMat.uniforms.uAspect.value = state.aspect;
     rebuildCutoutMeshes();
   }
@@ -725,6 +841,9 @@ async function boot() {
     el('parallax-strength').value = state.effects.parallaxStrength;
     el('edge-guard').value = state.effects.edgeGuard;
     el('depth-curve').value = state.effects.depthCurve;
+    el('layer-split-enabled').checked = !!state.effects.layerSplitEnabled;
+    el('fg-lift').value = state.effects.fgLift;
+    el('bg-fill-depth').value = state.effects.bgFillDepth;
     el('dof-amount').value = state.effects.dofAmount;
     el('dim-strength').value = state.effects.dimStrength;
     el('dim-strength').disabled = !isDoc;
@@ -744,6 +863,8 @@ async function boot() {
     el('val-px').textContent = state.effects.parallaxStrength.toFixed(3) + ' · ' + pctOf(el('parallax-strength'));
     el('val-eg').textContent = state.effects.edgeGuard.toFixed(3) + ' · ' + pctOf(el('edge-guard'));
     el('val-dc').textContent = state.effects.depthCurve.toFixed(2) + ' · ' + pctOf(el('depth-curve'));
+    el('val-fglift').textContent = state.effects.fgLift.toFixed(3) + ' · ' + pctOf(el('fg-lift'));
+    el('val-bgfill').textContent = state.effects.bgFillDepth.toFixed(2) + ' · ' + pctOf(el('bg-fill-depth'));
     el('val-dof').textContent = state.effects.dofAmount.toFixed(3) + ' · ' + pctOf(el('dof-amount'));
     el('val-dim').textContent = state.effects.dimStrength.toFixed(2) + ' · ' + pctOf(el('dim-strength'));
     el('val-grain').textContent = state.effects.grainAmount.toFixed(3) + ' · ' + pctOf(el('grain-amount'));
@@ -766,9 +887,18 @@ async function boot() {
     btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
   });
 
-  el('file-image').addEventListener('change', (e) => { activeProjectId = null; activeSourceLabel = 'Lokale Datei'; updateModeLine(); loadImageFile(e.target.files[0], 'base'); });
-  el('file-depth').addEventListener('change', (e) => { activeProjectId = null; activeSourceLabel = 'Lokale Datei'; updateModeLine(); loadImageFile(e.target.files[0], 'depth'); });
-  el('btn-demo').addEventListener('click', () => { activeProjectId = null; activeSourceLabel = 'Demo-Urkunde'; updateModeLine(); loadDemoAssets(); });
+  function clearServerLayerAssets() {
+    setMaskTexture(null);
+    setBgCleanTexture(null);
+    state.assets = {
+      original: null, work: null, stage: null, depth: null,
+      mask: null, mask_candidates: [], mask_selected: null, bg_clean: null,
+    };
+    resetSelectionState();
+  }
+  el('file-image').addEventListener('change', (e) => { activeProjectId = null; activeSourceLabel = 'Lokale Datei'; clearServerLayerAssets(); updateModeLine(); loadImageFile(e.target.files[0], 'base'); });
+  el('file-depth').addEventListener('change', (e) => { activeProjectId = null; activeSourceLabel = 'Lokale Datei'; clearServerLayerAssets(); updateModeLine(); loadImageFile(e.target.files[0], 'depth'); });
+  el('btn-demo').addEventListener('click', () => { activeProjectId = null; activeSourceLabel = 'Demo-Urkunde'; clearServerLayerAssets(); updateModeLine(); loadDemoAssets(); });
 
   function bindCutoutSlider(id, key) {
     el(id).addEventListener('input', () => {
@@ -807,6 +937,12 @@ async function boot() {
   bindEffectSlider('parallax-strength', 'parallaxStrength');
   bindEffectSlider('edge-guard', 'edgeGuard');
   bindEffectSlider('depth-curve', 'depthCurve');
+  bindEffectSlider('fg-lift', 'fgLift');
+  bindEffectSlider('bg-fill-depth', 'bgFillDepth');
+  el('layer-split-enabled').addEventListener('change', (e) => {
+    state.effects.layerSplitEnabled = e.target.checked;
+    syncUiFromState();
+  });
   bindEffectSlider('dof-amount', 'dofAmount');
   bindEffectSlider('dim-strength', 'dimStrength');
   bindEffectSlider('grain-amount', 'grainAmount');
@@ -1126,6 +1262,374 @@ async function boot() {
     el('btn-refresh-projects'), el('backend-upload'), el('backend-project-name'),
     el('btn-create-project'), el('depth-backend'), el('btn-run-depth'), el('btn-save-project'),
   ];
+  const selectOverlayEl = el('select-overlay');
+  const selectOverlayCtx = selectOverlayEl ? selectOverlayEl.getContext('2d') : null;
+  const selToolBtns = Array.from(document.querySelectorAll('#segment-fieldset [data-tool]'));
+  const maskCandidatesEl = el('mask-candidates');
+  let backendOnline = false;
+  let aiJobRunning = false;
+  let selectMode = false;
+  const selState = {
+    tool: 'box',
+    points: [],
+    box: null,
+    dragStart: null,
+    dragCurrent: null,
+    drawRect: null,
+    workImg: null,
+    workProjectId: null,
+    maskTintCanvas: null,
+    lastScores: [],
+  };
+
+  function updateSegmentControls() {
+    const canInteract = backendOnline && !!activeProjectId && !aiJobRunning && !isExporting;
+    const hasPrompt = selState.points.length > 0 || !!selState.box;
+    const hasMask = !!(state.assets && state.assets.mask) || !!maskTex;
+
+    const depthBtn = el('btn-run-depth');
+    if (depthBtn) depthBtn.disabled = !backendOnline || aiJobRunning || isExporting;
+
+    const toggleBtn = el('btn-toggle-select');
+    if (toggleBtn) {
+      toggleBtn.disabled = !canInteract;
+      toggleBtn.textContent = selectMode ? 'Auswahl-Modus schließen' : 'Auswahl-Modus öffnen';
+      toggleBtn.classList.toggle('is-active', selectMode);
+    }
+    for (const btn of selToolBtns) {
+      btn.disabled = !canInteract;
+      btn.classList.toggle('is-active', btn.dataset.tool === selState.tool);
+    }
+    const clearBtn = el('btn-clear-prompts');
+    if (clearBtn) clearBtn.disabled = !canInteract || !hasPrompt;
+    const segBtn = el('btn-run-segment');
+    if (segBtn) segBtn.disabled = !canInteract || !hasPrompt;
+    const inpBtn = el('btn-run-inpaint');
+    if (inpBtn) inpBtn.disabled = !canInteract || !hasMask;
+    if (maskCandidatesEl) {
+      for (const btn of maskCandidatesEl.querySelectorAll('button')) {
+        btn.disabled = !canInteract;
+      }
+    }
+  }
+
+  function buildMaskTintCanvas(img) {
+    const mw = img.naturalWidth || img.width;
+    const mh = img.naturalHeight || img.height;
+    if (!mw || !mh) return null;
+    const c = document.createElement('canvas');
+    c.width = mw;
+    c.height = mh;
+    const cx = c.getContext('2d');
+    cx.drawImage(img, 0, 0, mw, mh);
+    const idata = cx.getImageData(0, 0, mw, mh);
+    const d = idata.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const v = d[i];
+      if (v > 20) {
+        d[i] = 40;
+        d[i + 1] = 225;
+        d[i + 2] = 90;
+        d[i + 3] = Math.round((v / 255) * 120);
+      } else {
+        d[i + 3] = 0;
+      }
+    }
+    cx.putImageData(idata, 0, 0);
+    return c;
+  }
+
+  function renderMaskCandidates() {
+    if (!maskCandidatesEl) return;
+    maskCandidatesEl.innerHTML = '';
+    const cands = (state.assets && Array.isArray(state.assets.mask_candidates))
+      ? state.assets.mask_candidates
+      : [];
+    const selected = state.assets ? state.assets.mask_selected : null;
+    cands.forEach((filename, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const sc = selState.lastScores[idx];
+      btn.textContent = typeof sc === 'number'
+        ? `${idx + 1} (${sc.toFixed(2)})`
+        : `Vorschlag ${idx + 1}`;
+      btn.title = filename;
+      btn.classList.toggle('is-active', filename === selected);
+      btn.addEventListener('click', () => selectMaskCandidate(idx, filename));
+      maskCandidatesEl.appendChild(btn);
+    });
+    updateSegmentControls();
+  }
+
+  function drawSelectOverlay() {
+    if (!selectMode || !selectOverlayEl || !selectOverlayCtx) return;
+    const cw = selectOverlayEl.clientWidth;
+    const ch = selectOverlayEl.clientHeight;
+    if (cw < 2 || ch < 2) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bw = Math.round(cw * dpr);
+    const bh = Math.round(ch * dpr);
+    if (selectOverlayEl.width !== bw || selectOverlayEl.height !== bh) {
+      selectOverlayEl.width = bw;
+      selectOverlayEl.height = bh;
+    }
+    const ctx = selectOverlayCtx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+
+    const img = selState.workImg;
+    if (!img) {
+      ctx.fillStyle = '#a8b0bc';
+      ctx.font = '13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Lade Arbeitsbild …', cw * 0.5, ch * 0.5);
+      return;
+    }
+    const iw = img.naturalWidth;
+    const ih = img.naturalHeight;
+    const scale = Math.min(cw / iw, ch / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    const dx = (cw - dw) * 0.5;
+    const dy = (ch - dh) * 0.5;
+    selState.drawRect = { dx, dy, dw, dh, iw, ih };
+
+    ctx.drawImage(img, dx, dy, dw, dh);
+    if (selState.maskTintCanvas) {
+      ctx.drawImage(selState.maskTintCanvas, dx, dy, dw, dh);
+    }
+
+    const activeBox = (selState.dragStart && selState.dragCurrent && selState.tool === 'box')
+      ? [
+          Math.min(selState.dragStart[0], selState.dragCurrent[0]),
+          Math.min(selState.dragStart[1], selState.dragCurrent[1]),
+          Math.max(selState.dragStart[0], selState.dragCurrent[0]),
+          Math.max(selState.dragStart[1], selState.dragCurrent[1]),
+        ]
+      : selState.box;
+    if (activeBox) {
+      const bx = dx + (activeBox[0] / iw) * dw;
+      const by = dy + (activeBox[1] / ih) * dh;
+      const bwid = ((activeBox[2] - activeBox[0]) / iw) * dw;
+      const bhei = ((activeBox[3] - activeBox[1]) / ih) * dh;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(bx, by, bwid, bhei);
+      ctx.strokeStyle = '#f0c040';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(bx, by, bwid, bhei);
+      ctx.restore();
+    }
+
+    for (const [px, py, label] of selState.points) {
+      const sx = dx + (px / iw) * dw;
+      const sy = dy + (py / ih) * dh;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 7, 0, Math.PI * 2);
+      ctx.fillStyle = label === 1 ? '#22c55e' : '#ef4444';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label === 1 ? '+' : '−', sx, sy + 0.5);
+    }
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(12,14,17,0.78)';
+    ctx.fillRect(10, 10, 320, 24);
+    ctx.fillStyle = '#e6eaf0';
+    ctx.font = '11px monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const boxTxt = selState.box ? ' · Box' : '';
+    ctx.fillText(`work ${iw}×${ih} · ${selState.points.length} Pkt.${boxTxt} · Rechtsklick = −`, 18, 22);
+    ctx.restore();
+  }
+
+  function clientToWorkPx(clientX, clientY) {
+    if (!selectOverlayEl || !selState.drawRect) return null;
+    const rect = selectOverlayEl.getBoundingClientRect();
+    const cx = clientX - rect.left;
+    const cy = clientY - rect.top;
+    const dr = selState.drawRect;
+    const ix = ((cx - dr.dx) / dr.dw) * dr.iw;
+    const iy = ((cy - dr.dy) / dr.dh) * dr.ih;
+    return [
+      Math.max(0, Math.min(dr.iw - 1, Math.round(ix))),
+      Math.max(0, Math.min(dr.ih - 1, Math.round(iy))),
+    ];
+  }
+
+  function loadOverlayWorkImage(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Arbeitsbild nicht ladbar: ' + url));
+      img.src = url;
+    });
+  }
+
+  async function ensureOverlayImages() {
+    const pid = activeProjectId;
+    if (!pid) return;
+    if (!selState.workImg || selState.workProjectId !== pid) {
+      const name = (state.assets && (state.assets.work || state.assets.stage || state.assets.original)) || null;
+      if (name) {
+        try {
+          const img = await loadOverlayWorkImage(serverFileUrl(pid, name));
+          if (activeProjectId !== pid) return;
+          selState.workImg = img;
+          selState.workProjectId = pid;
+        } catch (err) {
+          setActionStatus('Arbeitsbild für Auswahl nicht ladbar: ' + err.message, true);
+        }
+      }
+    }
+    if (!selState.maskTintCanvas && maskTex && maskTex.image) {
+      selState.maskTintCanvas = buildMaskTintCanvas(maskTex.image);
+    }
+  }
+
+  function setSelectMode(open) {
+    if (open && (!activeProjectId || !backendOnline || isExporting)) return;
+    selectMode = !!open;
+    if (selectOverlayEl) selectOverlayEl.classList.toggle('hidden', !selectMode);
+    updateSegmentControls();
+    if (selectMode) {
+      drawSelectOverlay();
+      ensureOverlayImages().then(() => drawSelectOverlay());
+    }
+  }
+
+  function resetSelectionState() {
+    selectMode = false;
+    if (selectOverlayEl) selectOverlayEl.classList.add('hidden');
+    selState.points = [];
+    selState.box = null;
+    selState.dragStart = null;
+    selState.dragCurrent = null;
+    selState.drawRect = null;
+    selState.workImg = null;
+    selState.workProjectId = null;
+    selState.maskTintCanvas = null;
+    selState.lastScores = [];
+    renderMaskCandidates();
+    updateSegmentControls();
+  }
+
+  async function runSegmentJob() {
+    if (!activeProjectId || aiJobRunning) return;
+    if (selState.points.length === 0 && !selState.box) {
+      setActionStatus('Bitte zuerst eine Box ziehen oder Punkte setzen.', true);
+      return;
+    }
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus('SAM 2.1 berechnet Maske …');
+    try {
+      const res = await apiJson(`/api/projects/${encodeURIComponent(pid)}/segment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          points: selState.points,
+          box: selState.box,
+          multimask: true,
+          feather: 0,
+        }),
+      });
+      if (activeProjectId !== pid) return;
+      selState.lastScores = Array.isArray(res.scores) ? res.scores : [];
+      const proj = await apiJson(`/api/projects/${encodeURIComponent(pid)}`);
+      if (proj && proj.assets) {
+        state.assets = Object.assign({}, state.assets, proj.assets);
+      } else {
+        state.assets.mask = res.mask_asset || 'mask.png';
+      }
+      const newMaskTex = await loadServerTexture(serverFileUrl(pid, state.assets.mask || 'mask.png'));
+      if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
+      setMaskTexture(newMaskTex);
+      selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
+      renderMaskCandidates();
+      drawSelectOverlay();
+      const pct = typeof res.mask_ratio === 'number' ? (res.mask_ratio * 100).toFixed(1) : '?';
+      const idx = typeof res.selected_index === 'number' ? res.selected_index + 1 : 1;
+      setActionStatus(`Maske erstellt (${pct} %, Vorschlag ${idx}). Overlay bleibt für Korrekturen offen.`);
+    } catch (err) {
+      setActionStatus('Segmentierung fehlgeschlagen: ' + err.message, true);
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
+  async function selectMaskCandidate(idx, filename) {
+    if (!activeProjectId || aiJobRunning) return;
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus(`Übernehme Vorschlag ${idx + 1} …`);
+    try {
+      const res = await apiJson(`/api/projects/${encodeURIComponent(pid)}/mask/select`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename }),
+      });
+      if (activeProjectId !== pid) return;
+      state.assets.mask = res.mask_asset || 'mask.png';
+      state.assets.mask_selected = res.mask_selected || filename;
+      const newMaskTex = await loadServerTexture(serverFileUrl(pid, state.assets.mask));
+      if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
+      setMaskTexture(newMaskTex);
+      selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
+      renderMaskCandidates();
+      drawSelectOverlay();
+      const inpaintHint = bgCleanTex ? ' Für ein passendes Loch ggf. „Hintergrund füllen (LaMa)“ neu starten.' : '';
+      setActionStatus(`Vorschlag ${idx + 1} (${state.assets.mask_selected}) aktiv.${inpaintHint}`);
+    } catch (err) {
+      setActionStatus('Masken-Wechsel fehlgeschlagen: ' + err.message, true);
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
+  async function runInpaintJob() {
+    if (!activeProjectId || aiJobRunning) return;
+    const pid = activeProjectId;
+    const dilate = parseInt(el('inpaint-dilate').value, 10) || 0;
+    const feather = parseInt(el('inpaint-feather').value, 10) || 0;
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus(`LaMa füllt Hintergrund (dilate=${dilate}, feather=${feather}) …`);
+    try {
+      const res = await apiJson(`/api/projects/${encodeURIComponent(pid)}/inpaint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'work', dilate, feather }),
+      });
+      if (activeProjectId !== pid) return;
+      state.assets.bg_clean = res.bg_clean_asset || 'bg_clean.png';
+      const newBgTex = await loadServerTexture(serverFileUrl(pid, state.assets.bg_clean));
+      if (activeProjectId !== pid) { newBgTex.dispose(); return; }
+      setBgCleanTexture(newBgTex);
+      setSelectMode(false);
+      const px = typeof res.inpainted_pixels === 'number' ? res.inpainted_pixels : '?';
+      const modeHint = state.mode === 'document' ? ' (Wechsle auf Foto 2.5D für 2-Ebenen-Vorschau.)' : '';
+      setActionStatus(`Hintergrund gefüllt (${px} px).${modeHint}`);
+    } catch (err) {
+      setActionStatus('Inpainting fehlgeschlagen: ' + err.message, true);
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
 
   function setBackendStatus(msg, isError) {
     backendStatusEl.textContent = msg;
@@ -1138,10 +1642,12 @@ async function boot() {
   }
 
   function setBackendControlsEnabled(enabled) {
+    backendOnline = !!enabled;
     for (const c of backendControls) {
       if (c) c.disabled = !enabled;
     }
     projectSelectEl.disabled = !enabled;
+    updateSegmentControls();
   }
 
   async function apiJson(url, opts) {
@@ -1221,9 +1727,21 @@ async function boot() {
       if (project.cutout) Object.assign(state.cutout, project.cutout);
       if (project.effects) Object.assign(state.effects, project.effects);
       state.effects.highlightAlways = state.effects.highlightAlways ?? false;
+      state.effects.layerSplitEnabled = state.effects.layerSplitEnabled ?? true;
+      state.effects.fgLift = state.effects.fgLift ?? 0.03;
+      state.effects.bgFillDepth = state.effects.bgFillDepth ?? 0.15;
       if (project.keyframes) state.keyframes = project.keyframes;
       const assets = project.assets || {};
-      state.assets = Object.assign({}, state.assets, assets);
+      state.assets = {
+        original: assets.original || null,
+        work: assets.work || null,
+        stage: assets.stage || null,
+        depth: assets.depth || null,
+        mask: assets.mask || null,
+        mask_candidates: Array.isArray(assets.mask_candidates) ? assets.mask_candidates.slice() : [],
+        mask_selected: assets.mask_selected || null,
+        bg_clean: assets.bg_clean || null,
+      };
 
       liveCam.manualOverride = false;
       state.playing = false;
@@ -1246,11 +1764,30 @@ async function boot() {
           newDepthTex = await loadServerTexture(serverFileUrl(projectId, assets.depth));
         } catch (_) { /* Tiefenkarte bleibt ggf. leer */ }
       }
+      let newMaskTex = null;
+      if (assets.mask) {
+        try {
+          newMaskTex = await loadServerTexture(serverFileUrl(projectId, assets.mask));
+        } catch (_) { /* Maske bleibt leer */ }
+      }
+      let newBgCleanTex = null;
+      if (assets.bg_clean) {
+        try {
+          newBgCleanTex = await loadServerTexture(serverFileUrl(projectId, assets.bg_clean));
+        } catch (_) { /* LaMa-Hintergrund bleibt leer */ }
+      }
       if (newBaseTex) {
         setTextures(newBaseTex, newDepthTex, newBaseTex.image.naturalWidth, newBaseTex.image.naturalHeight);
       } else if (newDepthTex) {
         setTextures(null, newDepthTex, 1, 1);
       }
+      setMaskTexture(newMaskTex);
+      setBgCleanTexture(newBgCleanTex);
+      resetSelectionState();
+      if (newMaskTex && newMaskTex.image) {
+        selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
+      }
+      renderMaskCandidates();
       setActionStatus(`Projekt „${projectId}" geladen.`);
     } catch (err) {
       setActionStatus(`Projekt ${projectId} nicht ladbar: ${err.message}`, true);
@@ -1325,11 +1862,11 @@ async function boot() {
       fps: projectMeta.fps,
       duration: state.duration,
       resolution: projectMeta.resolution,
-      assets: {
-        original: state.assets.original,
-        stage: state.assets.stage,
-        depth: state.assets.depth,
-      },
+      assets: Object.fromEntries(
+        Object.entries(state.assets || {}).filter(([k, v]) =>
+          v !== null && v !== undefined && !(k === 'mask_candidates' && Array.isArray(v) && v.length === 0)
+        )
+      ),
       cutout: state.cutout,
       effects: state.effects,
       keyframes: state.keyframes,
@@ -1370,6 +1907,85 @@ async function boot() {
   el('btn-run-depth').addEventListener('click', runDepthJob);
   el('btn-save-project').addEventListener('click', saveProjectToServer);
 
+  el('btn-toggle-select').addEventListener('click', () => setSelectMode(!selectMode));
+  for (const btn of selToolBtns) {
+    btn.addEventListener('click', () => {
+      selState.tool = btn.dataset.tool || 'box';
+      updateSegmentControls();
+    });
+  }
+  el('btn-clear-prompts').addEventListener('click', () => {
+    selState.points = [];
+    selState.box = null;
+    selState.dragStart = null;
+    selState.dragCurrent = null;
+    drawSelectOverlay();
+    updateSegmentControls();
+  });
+  el('btn-run-segment').addEventListener('click', runSegmentJob);
+  el('btn-run-inpaint').addEventListener('click', runInpaintJob);
+  el('inpaint-dilate').addEventListener('input', (e) => {
+    el('val-dilate').textContent = e.target.value;
+  });
+  el('inpaint-feather').addEventListener('input', (e) => {
+    el('val-feather').textContent = e.target.value;
+  });
+
+  if (selectOverlayEl) {
+    selectOverlayEl.addEventListener('contextmenu', (e) => e.preventDefault());
+    selectOverlayEl.addEventListener('pointerdown', (e) => {
+      if (!selectMode || !selState.workImg || aiJobRunning) return;
+      const pt = clientToWorkPx(e.clientX, e.clientY);
+      if (!pt) return;
+      if (e.button === 2) {
+        selState.points.push([pt[0], pt[1], 0]);
+        drawSelectOverlay();
+        updateSegmentControls();
+        return;
+      }
+      if (e.button !== 0) return;
+      if (selState.tool === 'box') {
+        selState.dragStart = pt;
+        selState.dragCurrent = pt;
+        try { selectOverlayEl.setPointerCapture(e.pointerId); } catch (_) { /* optional */ }
+        drawSelectOverlay();
+      } else {
+        selState.points.push([pt[0], pt[1], selState.tool === 'pos' ? 1 : 0]);
+        drawSelectOverlay();
+        updateSegmentControls();
+      }
+    });
+    selectOverlayEl.addEventListener('pointermove', (e) => {
+      if (!selState.dragStart) return;
+      const pt = clientToWorkPx(e.clientX, e.clientY);
+      if (!pt) return;
+      selState.dragCurrent = pt;
+      drawSelectOverlay();
+    });
+    const finishBoxDrag = () => {
+      if (!selState.dragStart || !selState.dragCurrent) return;
+      const x1 = Math.min(selState.dragStart[0], selState.dragCurrent[0]);
+      const y1 = Math.min(selState.dragStart[1], selState.dragCurrent[1]);
+      const x2 = Math.max(selState.dragStart[0], selState.dragCurrent[0]);
+      const y2 = Math.max(selState.dragStart[1], selState.dragCurrent[1]);
+      selState.dragStart = null;
+      selState.dragCurrent = null;
+      if (x2 - x1 >= 5 && y2 - y1 >= 5) {
+        selState.box = [x1, y1, x2, y2];
+      }
+      drawSelectOverlay();
+      updateSegmentControls();
+    };
+    selectOverlayEl.addEventListener('pointerup', finishBoxDrag);
+    selectOverlayEl.addEventListener('pointercancel', finishBoxDrag);
+    window.addEventListener('resize', () => {
+      if (selectMode) drawSelectOverlay();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && selectMode) setSelectMode(false);
+    });
+  }
+
   // ---------- Video-Export (Backend: /api/projects/{id}/export/*) ----------
   let exportAbortController = null;
 
@@ -1409,6 +2025,7 @@ async function boot() {
 
   el('btn-export-video').addEventListener('click', async () => {
     if (isExporting) return;
+    if (selectMode) setSelectMode(false);
     if (!activeProjectId) {
       setExportStatus('Kein aktives Projekt – bitte zuerst ein Projekt laden oder anlegen.', true);
       return;
@@ -1600,6 +2217,31 @@ async function boot() {
       }
     }
 
+    const splitActive = state.mode !== 'document'
+      && !!state.effects.layerSplitEnabled
+      && !!maskTex
+      && !!bgCleanTex
+      && !!baseTex;
+    mainMat.uniforms.uMap.value = splitActive ? bgCleanTex : baseTex;
+    mainMat.uniforms.uLayerSplit.value = splitActive ? 1.0 : 0.0;
+    mainMat.uniforms.uBgFillDepth.value = state.effects.bgFillDepth;
+    if (fgMesh) {
+      fgMesh.visible = splitActive;
+      if (splitActive) {
+        fgMat.uniforms.uMap.value = baseTex;
+        fgMat.uniforms.uMaskMap.value = maskTex;
+        fgMat.uniforms.uDepthMap.value = depthTex;
+        fgMat.uniforms.uIsParallax.value = mainMat.uniforms.uIsParallax.value;
+        fgMat.uniforms.uParallaxStrength.value = mainMat.uniforms.uParallaxStrength.value;
+        fgMat.uniforms.uEdgeGuard.value = mainMat.uniforms.uEdgeGuard.value;
+        fgMat.uniforms.uDepthCurve.value = mainMat.uniforms.uDepthCurve.value;
+        fgMat.uniforms.uFgLift.value = state.effects.fgLift;
+        fgMat.uniforms.uGrainAmount.value = mainMat.uniforms.uGrainAmount.value;
+        fgMat.uniforms.uGrainSize.value = mainMat.uniforms.uGrainSize.value;
+        fgMat.uniforms.uVignetteAmount.value = mainMat.uniforms.uVignetteAmount.value;
+        fgMat.uniforms.uTime.value = mainMat.uniforms.uTime.value;
+      }
+    }
     timeReadout.textContent = `${(progress * state.duration).toFixed(1)} / ${state.duration.toFixed(1)} s`;
     updateCutoutOverlay();
     renderer.render(scene, camera);
