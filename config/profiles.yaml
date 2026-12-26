@@ -1,0 +1,89 @@
+# Geräteprofile für docu-motion
+# Auswahl erfolgt automatisch über app/hardware.py (Override: DOCU_PROFILE=<name>)
+
+profiles:
+  museum:
+    description: "Einzel-GPU Museumsrechner (z. B. RTX 2000 Ada 16 GB, 16 GB RAM)"
+    execution_mode: subprocess          # Nach jedem KI-Job beenden -> VRAM & RAM sauber frei
+    devices:
+      - "cuda:0"
+    interactive_device: "cuda:0"
+    batch_device: "cuda:0"
+    keep_models_warm: false
+    single_gpu_job_lock: true
+    dtype: "float16"
+    allow_bf16: false
+    allow_fp8: true                     # nur aktiv, wenn GPU >= sm_89 (hardware.py prüft das)
+    attention_backend: "sdpa"
+    max_work_px: 1280
+    max_stage_px: 4096
+    enable_sam3: false                  # Standard: schlankeres SAM 2.1
+    enable_flux_fill: false             # wegen 16 GB System-RAM deaktiviert
+    flux_backend: "none"
+    default_encoder: "h264_nvenc"
+    fallback_encoder: "libx264"
+    preferred_encoders:
+      - "h264_nvenc"
+      - "hevc_nvenc"
+      - "av1_nvenc"
+      - "prores_ks"
+      - "libx264"
+    hf_offline: true
+    models_dir: "./models"
+    projects_dir: "./projects"
+
+  workstation:
+    description: "Dual-GPU Workstation (z. B. HP Z8 G4, 2x Quadro RTX 6000 Turing, 64 GB RAM)"
+    execution_mode: warm_worker         # Modelle dürfen im VRAM bleiben -> keine Ladeverzögerung
+    devices:
+      - "cuda:0"
+      - "cuda:1"
+    interactive_device: "cuda:0"        # DA3MONO-LARGE, SAM, LaMa
+    batch_device: "cuda:1"              # Batch-Jobs, ml-sharp oder optionales FLUX.1 Fill
+    keep_models_warm: true
+    single_gpu_job_lock: false          # Lock pro Gerät statt global
+    dtype: "float16"                    # Turing sm_75: kein natives bf16/fp8
+    allow_bf16: false
+    allow_fp8: false
+    attention_backend: "sdpa"
+    max_work_px: 1536
+    max_stage_px: 8192                  # zusätzlich durch WebGL MAX_TEXTURE_SIZE gedeckelt
+    enable_sam3: true
+    enable_flux_fill: true              # optionaler Pfad, getrennt von LaMa-Standard
+    flux_backend: "quantized_or_offload"
+    default_encoder: "h264_nvenc"
+    fallback_encoder: "libx264"
+    preferred_encoders:
+      - "h264_nvenc"
+      - "hevc_nvenc"
+      - "prores_ks"
+      - "libx264"
+    hf_offline: true
+    models_dir: "./models"
+    projects_dir: "./projects"
+
+  cpu_fallback:
+    description: "Entwicklung / Testbetrieb ohne nutzbare CUDA-GPU"
+    execution_mode: subprocess
+    devices: []
+    interactive_device: "cpu"
+    batch_device: "cpu"
+    keep_models_warm: false
+    single_gpu_job_lock: true
+    dtype: "float32"
+    allow_bf16: false
+    allow_fp8: false
+    attention_backend: "sdpa"
+    max_work_px: 1024
+    max_stage_px: 4096
+    enable_sam3: false
+    enable_flux_fill: false
+    flux_backend: "none"
+    default_encoder: "libx264"
+    fallback_encoder: "libx264"
+    preferred_encoders:
+      - "libx264"
+      - "prores_ks"
+    hf_offline: true
+    models_dir: "./models"
+    projects_dir: "./projects"

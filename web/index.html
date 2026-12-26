@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>docu-motion – Stage-Vorschau</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #121417;
+      --panel: #1a1e24;
+      --border: #2c333d;
+      --text: #e6e9ef;
+      --muted: #9aa4b2;
+      --accent: #d9a043;
+      --danger: #e06c75;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      height: 100vh;
+    }
+    aside {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 2px 0;
+      letter-spacing: 0.02em;
+    }
+    .subtitle { color: var(--muted); font-size: 11px; margin: 0; }
+    fieldset {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    legend {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 0 4px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .row select { min-width: 0; flex: 1; }
+    .row button { white-space: nowrap; }
+    .row-inline {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 6px;
+      color: var(--text);
+    }
+    input[type="checkbox"] { margin: 0; flex-shrink: 0; }
+    .control-help {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.35;
+      margin: 1px 0 4px 0;
+    }
+    .tab-bar { display: flex; gap: 4px; flex-wrap: wrap; }
+    .tab-btn { flex: 1 1 auto; white-space: nowrap; padding: 6px 4px; }
+    .tab-btn.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .sidebar-header { display: flex; flex-direction: column; gap: 4px; }
+    .tab-panel { display: flex; flex-direction: column; gap: 14px; }
+    .btn-block { width: 100%; }
+    .dimmed { opacity: 0.55; }
+    details { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+    details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    details[open] { display: flex; flex-direction: column; gap: 8px; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    input[type="file"] { font-size: 11px; color: var(--muted); width: 100%; }
+    input[type="number"], input[type="text"], select {
+      background: #12151a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+    button {
+      background: #252b34;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 6px 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary {
+      background: var(--accent);
+      color: #14120e;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .btn-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .btn-grid-3 {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 5px;
+    }
+    main {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    #stage-wrap {
+      position: relative;
+      flex: 1;
+      background: #0c0e11;
+      overflow: hidden;
+    }
+    #stage {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+    }
+    #stage:active { cursor: grabbing; }
+    #safe-frame {
+      position: absolute;
+      pointer-events: none;
+      border: 1px dashed rgba(217, 160, 67, 0.85);
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+    }
+    #safe-frame-label {
+      position: absolute;
+      top: 2px;
+      left: 4px;
+      font-size: 10px;
+      color: var(--accent);
+      background: rgba(18, 20, 23, 0.7);
+      border-radius: 3px;
+      padding: 1px 5px;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    /* SVG-Fokusfeld-Overlay: reine Einstell-Hilfe über dem Canvas, nie Teil des Exports */
+    #cutout-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+      display: none;
+      z-index: 1;
+    }
+    #cutout-poly-bg {
+      fill: rgba(255, 191, 71, 0.08);
+      stroke: rgba(0, 0, 0, 0.75);
+      stroke-width: 4;
+      pointer-events: all;
+      cursor: move;
+    }
+    #cutout-poly {
+      fill: none;
+      stroke: #ffc14d;
+      stroke-width: 2;
+      stroke-dasharray: 7 4;
+      pointer-events: none;
+    }
+    #cutout-label {
+      font-size: 12px;
+      font-weight: 600;
+      fill: #ffc14d;
+      stroke: rgba(0, 0, 0, 0.85);
+      stroke-width: 3px;
+      paint-order: stroke;
+      pointer-events: none;
+      user-select: none;
+    }
+    #cutout-overlay .cutout-hit { fill: transparent; pointer-events: all; }
+    #cutout-overlay .cutout-grip { fill: #ffc14d; stroke: #111; stroke-width: 2; pointer-events: none; }
+    #cutout-overlay g[data-corner="tl"] .cutout-hit,
+    #cutout-overlay g[data-corner="br"] .cutout-hit { cursor: nwse-resize; }
+    #cutout-overlay g[data-corner="tr"] .cutout-hit,
+    #cutout-overlay g[data-corner="bl"] .cutout-hit { cursor: nesw-resize; }
+    .hint {
+      position: absolute;
+      left: 12px;
+      bottom: 10px;
+      background: rgba(18, 20, 23, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 4px 8px;
+      font-size: 11px;
+      color: var(--muted);
+      pointer-events: none;
+    }
+    #vendor-error {
+      position: absolute;
+      inset: 24px;
+      background: #221719;
+      border: 1px solid var(--danger);
+      border-radius: 8px;
+      padding: 18px;
+      color: #f4d7da;
+      display: none;
+      line-height: 1.5;
+      overflow: auto;
+    }
+    #vendor-error code {
+      background: rgba(0, 0, 0, 0.35);
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+    .transport {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 8px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    #scrub { flex: 1; }
+    .mono { font-variant-numeric: tabular-nums; color: var(--text); font-size: 11px; }
+    .status-line { font-size: 11px; color: var(--muted); line-height: 1.45; word-break: break-word; }
+    .status-line.error { color: var(--danger); }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="sidebar-header">
+        <h1>docu-motion</h1>
+        <p class="subtitle">Three.js-Stage · Backend optional</p>
+        <div id="backend-status" class="status-line">Backend wird geprüft …</div>
+        <div id="mode-line" class="status-line"></div>
+      </div>
+
+      <nav class="tab-bar">
+        <button type="button" class="tab-btn active" data-tab="source">1. Quelle</button>
+        <button type="button" class="tab-btn" data-tab="focus">2. Fokus</button>
+        <button type="button" class="tab-btn" data-tab="look">3. Look</button>
+        <button type="button" class="tab-btn" data-tab="export">4. Export</button>
+      </nav>
+
+      <section id="tab-source" class="tab-panel">
+      <fieldset>
+        <legend>Backend &amp; Projekte</legend>
+        <label>
+          Projekt
+          <span class="row">
+            <select id="project-select" disabled></select>
+            <button type="button" id="btn-refresh-projects" disabled>Aktualisieren</button>
+          </span>
+        </label>
+        <label>
+          Upload (legt ein neues Projekt an)
+          <input id="backend-upload" type="file" accept="image/*" disabled />
+        </label>
+        <label>
+          Projektname (optional)
+          <input id="backend-project-name" type="text" placeholder="z. B. Siegel 1848" disabled />
+        </label>
+        <button type="button" id="btn-create-project" class="btn-block" disabled>Projekt anlegen</button>
+      </fieldset>
+
+      <fieldset id="depth-fieldset">
+        <legend>Tiefen-Berechnung</legend>
+        <p class="control-help">Berechnet aus dem Bild eine Tiefenkarte für den Foto-2.5D-Modus. Im Dokumenten-Modus nicht nötig.</p>
+        <label>
+          Tiefen-Backend
+          <select id="depth-backend" disabled>
+            <option value="auto">auto</option>
+            <option value="dummy">dummy</option>
+            <option value="da3">da3</option>
+          </select>
+        </label>
+        <button type="button" id="btn-run-depth" class="btn-block" disabled>Tiefe berechnen</button>
+      </fieldset>
+
+      <fieldset>
+        <legend>Darstellung</legend>
+        <label>
+          Darstellungsmodus
+          <select id="mode">
+            <option value="document">Dokumenten-Flug (3D-Ebene)</option>
+            <option value="photo_parallax">Foto-2.5D-Parallax</option>
+          </select>
+        </label>
+        <p class="control-help">Dokumenten-Modus: der Ausschnitt schwebt als 3D-Ebene. Foto-Modus: ganzes Bild mit Parallax-Tiefe.</p>
+      </fieldset>
+
+      <div id="action-status" class="status-line"></div>
+
+      <details>
+        <summary>Lokale Dateien &amp; Demo (ohne Backend)</summary>
+        <label>
+          Bild / Scan (PNG, JPG, WebP)
+          <input id="file-image" type="file" accept="image/*" />
+        </label>
+        <label>
+          Tiefenkarte (optional, Graustufen)
+          <input id="file-depth" type="file" accept="image/*" />
+        </label>
+        <button type="button" id="btn-demo">Demo-Urkunde laden</button>
+      </details>
+      </section>
+
+      <section id="tab-focus" class="tab-panel hidden">
+        <fieldset>
+          <legend>Presets</legend>
+          <div class="btn-grid-3">
+            <button type="button" data-preset="archivar" title="Ruhiger, weiter Blick, der langsam auf das Dokument zufährt.">Archivar</button>
+            <button type="button" data-preset="siegel" title="Fährt direkt auf Siegel/Highlight zu und bleibt dort.">Siegel-Fokus</button>
+            <button type="button" data-preset="pushin" title="Dynamischer Push-In mit starker Annäherung.">Push-In</button>
+          </div>
+          <p class="control-help">Presets setzen Kamera-Fahrplan und Look auf einen abgestimmten Zustand zurück.</p>
+        </fieldset>
+
+      <fieldset id="panel-doc">
+        <legend>Ausschnitt &amp; Highlight</legend>
+        <label class="row-inline">
+          <input id="cutout-enabled" type="checkbox" checked />
+          Ausschnitt schweben lassen
+        </label>
+        <label class="row-inline">
+          <input id="show-cutout-overlay" type="checkbox" checked />
+          Fokus-Rahmen &amp; Anfasser auf dem Bild zeigen
+        </label>
+        <label class="row-inline">
+          <input id="highlight-enabled" type="checkbox" checked />
+          Umfeld abdunkeln &amp; markieren
+        </label>
+        <label class="row-inline">
+          <input id="highlight-always" type="checkbox" />
+          Highlight/Abdunklung ab Start zeigen
+        </label>
+        <label><span class="row"><span>X</span><span id="val-cx" class="mono"></span></span>
+          <input id="cut-x" type="range" min="0.02" max="0.90" step="0.01" value="0.62" />
+        </label>
+        <label><span class="row"><span>Y (oben = 0)</span><span id="val-cy" class="mono"></span></span>
+          <input id="cut-y" type="range" min="0.02" max="0.90" step="0.01" value="0.58" />
+        </label>
+        <label><span class="row"><span>Breite</span><span id="val-cw" class="mono"></span></span>
+          <input id="cut-w" type="range" min="0.08" max="0.65" step="0.01" value="0.30" />
+        </label>
+        <label><span class="row"><span>Höhe</span><span id="val-ch" class="mono"></span></span>
+          <input id="cut-h" type="range" min="0.08" max="0.65" step="0.01" value="0.30" />
+        </label>
+        <label><span class="row"><span>Abheben (Z)</span><span id="val-lift" class="mono"></span></span>
+          <input id="cut-lift" type="range" min="0.00" max="0.22" step="0.005" value="0.09" />
+        </label>
+        <label><span class="row"><span>Abdunklung außen</span><span id="dim-mode-hint" style="font-size: 11px; color: var(--muted);"></span><span id="val-dim" class="mono"></span></span>
+          <input id="dim-strength" type="range" min="0.00" max="0.80" step="0.02" value="0.46" />
+        </label>
+        <p class="control-help">Das Umfeld wird abgedunkelt, damit der herausgehobene Ausschnitt sichtbar bleibt.</p>
+      </fieldset>
+
+      <fieldset id="panel-parallax" class="hidden">
+        <legend>2.5D-Tiefe</legend>
+        <label><span class="row"><span>Parallax-Stärke</span><span id="val-px" class="mono"></span></span>
+          <input id="parallax-strength" type="range" min="0.00" max="0.22" step="0.005" value="0.11" />
+        </label>
+        <label><span class="row"><span>Rand-Dämpfung</span><span id="val-eg" class="mono"></span></span>
+          <input id="edge-guard" type="range" min="0.01" max="0.16" step="0.005" value="0.05" />
+        </label>
+        <label><span class="row"><span>Tiefenkurve (Vordergrund)</span><span id="val-dc" class="mono"></span></span>
+          <input id="depth-curve" type="range" min="0.00" max="1.00" step="0.05" value="0.00" />
+        </label>
+      </fieldset>
+
+        <fieldset>
+          <legend>Kamera</legend>
+          <div class="btn-grid">
+            <button type="button" id="btn-view-start">Start ansehen</button>
+            <button type="button" id="btn-view-end">Ende ansehen</button>
+            <button type="button" id="btn-reset-view">Ansicht zurücksetzen</button>
+          </div>
+          <div class="btn-grid">
+            <button type="button" id="btn-set-start">Start übernehmen</button>
+            <button type="button" id="btn-set-end">Ende übernehmen</button>
+          </div>
+          <p class="control-help">Im Bild ziehen verschiebt die Ansicht, Mausrad zoomt. „Start/Ende übernehmen“ merkt sich die aktuelle Ansicht als Fahrplan-Punkt.</p>
+          <div id="cam-status" class="status-line"></div>
+        </fieldset>
+      </section>
+
+      <section id="tab-look" class="tab-panel hidden">
+        <fieldset>
+          <legend>Optik &amp; Look</legend>
+          <label><span class="row"><span>Schärfentiefe (DoF)</span><span id="val-dof" class="mono"></span></span>
+            <input id="dof-amount" type="range" min="0.000" max="0.035" step="0.001" value="0.014" />
+          </label>
+          <p class="control-help">Weicher Unschärfe-Hof um das scharfe Zentrum – wie bei einer Nahaufnahme.</p>
+          <label><span class="row"><span>Filmkorn</span><span id="val-grain" class="mono"></span></span>
+            <input id="grain-amount" type="range" min="0.000" max="0.250" step="0.005" value="0.050" />
+          </label>
+          <p class="control-help">Feines Korn wie auf altem Filmmaterial.</p>
+          <label><span class="row"><span>Vignette</span><span id="val-vig" class="mono"></span></span>
+            <input id="vignette-amount" type="range" min="0.00" max="0.65" step="0.02" value="0.26" />
+          </label>
+          <p class="control-help">Ecken werden dunkler – lenkt den Blick zur Bildmitte.</p>
+          <label class="row-inline">
+            <input id="handheld" type="checkbox" checked />
+            Dezentes Kamera-Atmen
+          </label>
+          <p class="control-help">Ganz leichte Kamera-Bewegung, als würde jemand filmen.</p>
+        </fieldset>
+      </section>
+
+      <section id="tab-export" class="tab-panel hidden">
+        <fieldset>
+          <legend>Video-Export</legend>
+          <label class="row">
+            <span>Dauer (Sek.)</span>
+            <input id="duration" type="number" min="1" max="30" step="0.5" value="6" style="width: 72px;" />
+          </label>
+          <p class="control-help">Wie lang das Video wird. Länger = sanftere Bewegung.</p>
+          <label>
+            Auflösung
+            <select id="export-resolution">
+              <option value="1280x720">1280×720</option>
+              <option value="1920x1080" selected>1920×1080</option>
+              <option value="1080x1920">1080×1920 (9:16)</option>
+              <option value="1080x1080">1080×1080</option>
+            </select>
+          </label>
+          <p class="control-help">1080×1920 ist hochkant – z. B. für Social Media.</p>
+          <label>
+            FPS
+            <select id="export-fps">
+              <option value="25" selected>25</option>
+              <option value="30">30</option>
+              <option value="50">50</option>
+            </select>
+          </label>
+          <label>
+            Encoder
+            <select id="export-encoder" disabled></select>
+          </label>
+          <p class="control-help">h264_nvenc ist schnell (Grafikkarte), libx264 ist der Fallback ohne Grafik.</p>
+          <label class="row">
+            <span>Qualität (CRF/CQ)</span>
+            <input id="export-quality" type="number" min="14" max="30" value="20" style="width: 72px;" />
+          </label>
+          <p class="control-help">Kleinerer Wert = bessere Qualität, größere Datei. 18–22 ist ein guter Mittelwert.</p>
+          <div class="btn-grid">
+            <button type="button" class="primary" id="btn-export-video" disabled>Video exportieren</button>
+            <button type="button" id="btn-cancel-export" disabled>Abbrechen</button>
+          </div>
+          <progress id="export-progress" max="1" value="0"></progress>
+          <div id="export-status" class="status-line"></div>
+          <a id="export-download" class="hidden" download>Download</a>
+        </fieldset>
+
+        <fieldset>
+          <legend>Projekt</legend>
+          <button type="button" id="btn-save-project" class="btn-block" disabled>Projekt auf Server speichern</button>
+          <button type="button" id="btn-export-json" class="btn-block">project.json speichern</button>
+          <p class="control-help">„project.json speichern“ lädt alle Einstellungen als Datei auf den Rechner – funktioniert auch ohne Backend.</p>
+        </fieldset>
+      </section>
+    </aside>
+
+    <main>
+      <div id="stage-wrap">
+        <canvas id="stage"></canvas>
+        <div id="safe-frame"><div id="safe-frame-label"></div></div>
+        <svg id="cutout-overlay" aria-hidden="true">
+          <polygon id="cutout-poly-bg" points="" />
+          <polygon id="cutout-poly" points="" />
+          <text id="cutout-label" x="0" y="0">Fokusfeld</text>
+          <g data-corner="tl"><circle class="cutout-hit" r="14" cx="0" cy="0" /><circle class="cutout-grip" r="6" cx="0" cy="0" /></g>
+          <g data-corner="tr"><circle class="cutout-hit" r="14" cx="0" cy="0" /><circle class="cutout-grip" r="6" cx="0" cy="0" /></g>
+          <g data-corner="br"><circle class="cutout-hit" r="14" cx="0" cy="0" /><circle class="cutout-grip" r="6" cx="0" cy="0" /></g>
+          <g data-corner="bl"><circle class="cutout-hit" r="14" cx="0" cy="0" /><circle class="cutout-grip" r="6" cx="0" cy="0" /></g>
+        </svg>
+        <div class="hint">Ziehen: verschieben · Mausrad: zoomen · Tab 2: als Start/Ende übernehmen</div>
+        <div id="vendor-error"></div>
+      </div>
+      <div class="transport">
+        <button type="button" id="btn-play" class="primary">Play</button>
+        <label class="row-inline" style="font-size: 11px; color: var(--muted);">
+          <input id="loop" type="checkbox" checked /> Loop
+        </label>
+        <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" />
+        <span id="time-readout" class="mono">0.0 / 6.0 s</span>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

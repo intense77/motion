@@ -1,0 +1,20 @@
+# Basis-Abhängigkeiten für docu-motion (Z8 Turing sm_75 & Museum Ada sm_89)
+# Bewusst OHNE flash-attn -> PyTorch nutzt SDPA.
+
+pyyaml
+fastapi
+uvicorn
+python-multipart
+pillow
+numpy
+opencv-python-headless
+
+# --- Separate Installation im KI-Schritt (nicht hier erzwingen) ---
+# 1) PyTorch + torchvision passend zum NVIDIA-Treiber (nvidia-smi) installieren
+#    und danach mit `.venv/bin/python -m app.hardware` prüfen, dass sm_75
+#    (Z8) bzw. sm_89 (Museum) in torch.arch_list erscheint.
+# 2) Für lokale Modellgewichte / Offline-Modus (nach Bedarf):
+#    safetensors
+#    huggingface-hub
+#    onnxruntime-gpu        # optional, falls DA3MONO-LARGE / LaMa als ONNX laufen
+# 3) Optionale Z8-only Pakete (z. B. FLUX.1 Fill) gehören in requirements-flux.txt.

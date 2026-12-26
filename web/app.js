@@ -1,0 +1,1635 @@
+// docu-motion – Offline-Stage (Three.js ES-Modul ohne externe Addons/CDNs)
+
+const errorBox = document.getElementById('vendor-error');
+
+function showVendorError(err) {
+  errorBox.style.display = 'block';
+  errorBox.innerHTML = [
+    '<strong>Lokales Three.js-Modul konnte nicht geladen werden.</strong><br><br>',
+    'Bitte lege <code>three.module.js</code> (und bei neueren Releases auch ',
+    '<code>three.core.js</code> aus dem <code>build/</code>-Ordner von Three.js) ',
+    'in <code>web/vendor/three/</code> ab und starte über einen lokalen HTTP-Server ',
+    '(z. B. <code>python3 -m http.server 8080 --directory web</code>).<br><br>',
+    `Detail: <code>${String(err && err.message ? err.message : err)}</code>`,
+  ].join('');
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function rectToUvVec4(rect) {
+  // Eingabe: x,y,w,h in Bildkoordinaten (y=0 oben) -> UV (y=0 unten)
+  const minX = rect.x;
+  const maxX = rect.x + rect.w;
+  const minY = 1.0 - (rect.y + rect.h);
+  const maxY = 1.0 - rect.y;
+  return [minX, minY, maxX, maxY];
+}
+
+function createDemoDocumentCanvas() {
+  const c = document.createElement('canvas');
+  c.width = 1280;
+  c.height = 900;
+  const ctx = c.getContext('2d');
+
+  // Papiergrund
+  const bg = ctx.createRadialGradient(640, 440, 120, 640, 450, 780);
+  bg.addColorStop(0, '#efe3c6');
+  bg.addColorStop(1, '#c9b489');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  // Feine Faserlinien
+  ctx.strokeStyle = 'rgba(110, 86, 52, 0.08)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 180; i++) {
+    const y = (i * 5) % c.height;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(c.width, y + ((i % 3) - 1) * 4);
+    ctx.stroke();
+  }
+
+  // Rahmen
+  ctx.strokeStyle = '#5f4930';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(42, 42, c.width - 84, c.height - 84);
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(52, 52, c.width - 104, c.height - 104);
+
+  // Kopfbereich
+  ctx.fillStyle = '#2d2217';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 42px Georgia, serif';
+  ctx.fillText('STADTARCHIV · URKUNDE NR. 1894-B', c.width / 2, 138);
+  ctx.font = 'italic 22px Georgia, serif';
+  ctx.fillStyle = '#59442e';
+  ctx.fillText('Protokoll-Auszug zur Brückenbau-Kommission (Synthetische Testdatei)', c.width / 2, 178);
+
+  ctx.strokeStyle = '#6f5538';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(110, 206);
+  ctx.lineTo(c.width - 110, 206);
+  ctx.stroke();
+
+  // Textblöcke
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#33261a';
+  ctx.font = '24px Georgia, serif';
+  const lines = [
+    'Am 14. Oktober des Jahres 1894 trat die Kommission',
+    'zur Prüfung der Fundamente am westlichen Flussufer',
+    'zusammen. Die Messungen zeigten tragfähigen Kies',
+    'in vier Metern Tiefe unter dem Herbstwasserstand.',
+    '',
+    'Beschluss: Das Mauerwerk ist aus Ziegelstein im',
+    'Kalkmörtelverband auszuführen und durch eine',
+    'doppelte Bogenreihe gegen Hochwasser zu sichern.',
+    '',
+    'Der vorliegende Plan liegt dem Protokoll als',
+    'beglaubigte Kopie bei. Einwände der Anrainer',
+    'sind binnen vierzehn Tagen schriftlich einzureichen.',
+  ];
+  lines.forEach((line, idx) => {
+    // Max. Breite begrenzen, damit der Text auf Linux-Systemen nicht in den Stempel ragt
+    ctx.fillText(line, 96, 270 + idx * 42, 680);
+  });
+
+  // Eingeklebtes Archivbild oben rechts
+  ctx.save();
+  ctx.fillStyle = '#f5ecd6';
+  ctx.fillRect(790, 240, 380, 250);
+  ctx.strokeStyle = '#4e3b28';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(790, 240, 380, 250);
+  const photo = ctx.createLinearGradient(804, 254, 804, 476);
+  photo.addColorStop(0, '#cfc2a6');
+  photo.addColorStop(0.55, '#8a7a60');
+  photo.addColorStop(1, '#4b4032');
+  ctx.fillStyle = photo;
+  ctx.fillRect(804, 254, 352, 222);
+  // Vereinfachte Brücke
+  ctx.fillStyle = '#30271e';
+  ctx.fillRect(804, 382, 352, 22);
+  ctx.beginPath();
+  ctx.arc(910, 444, 52, Math.PI, 0);
+  ctx.arc(1050, 444, 52, Math.PI, 0);
+  ctx.lineWidth = 14;
+  ctx.strokeStyle = '#30271e';
+  ctx.stroke();
+  ctx.restore();
+
+  // Siegel & Stempel unten rechts (Standard-Cutout-Bereich)
+  ctx.save();
+  ctx.strokeStyle = '#2d3f6b';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([8, 4]);
+  ctx.strokeRect(825, 560, 320, 210);
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = '#2d3f6b';
+  ctx.font = 'bold 20px Georgia, serif';
+  ctx.fillText('EINGEGANGEN', 850, 610);
+  ctx.font = '18px Georgia, serif';
+  ctx.fillText('18. OKT. 1894', 850, 642);
+  ctx.fillText('Registratur II', 850, 672);
+
+  // Wachssiegel
+  const seal = ctx.createRadialGradient(1060, 680, 10, 1060, 680, 58);
+  seal.addColorStop(0, '#b94435');
+  seal.addColorStop(0.7, '#7e2118');
+  seal.addColorStop(1, '#4d120d');
+  ctx.fillStyle = seal;
+  ctx.beginPath();
+  ctx.arc(1060, 680, 56, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#d7846d';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(1060, 680, 40, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#f2cfb8';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 22px Georgia, serif';
+  ctx.fillText('1894', 1060, 688);
+  ctx.restore();
+
+  // Unterschrift links unten
+  ctx.strokeStyle = '#261e16';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(106, 760);
+  ctx.bezierCurveTo(170, 710, 220, 795, 290, 745);
+  ctx.bezierCurveTo(330, 715, 360, 770, 430, 750);
+  ctx.stroke();
+  ctx.font = '18px Georgia, serif';
+  ctx.fillStyle = '#4f3d2a';
+  ctx.fillText('Vorsitzender der Kommission', 106, 792);
+
+  return c;
+}
+
+function createDemoDepthCanvas() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 360;
+  const ctx = c.getContext('2d');
+
+  // Hinten dunkel -> vorne hell (für sofort sichtbares 2.5D-Testbild)
+  const g = ctx.createLinearGradient(0, 0, 0, c.height);
+  g.addColorStop(0, '#181818');
+  g.addColorStop(0.55, '#686868');
+  g.addColorStop(1, '#dedede');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  // Vordergrund-Hervorhebung im Siegel-/Foto-Bereich
+  const bump1 = ctx.createRadialGradient(392, 146, 10, 392, 146, 95);
+  bump1.addColorStop(0, 'rgba(255,255,255,0.85)');
+  bump1.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = bump1;
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  const bump2 = ctx.createRadialGradient(415, 265, 10, 415, 265, 95);
+  bump2.addColorStop(0, 'rgba(255,255,255,0.95)');
+  bump2.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = bump2;
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  return c;
+}
+
+const MAIN_VERT = `
+  uniform sampler2D uDepthMap;
+  uniform float uIsParallax;
+  uniform float uParallaxStrength;
+  uniform float uEdgeGuard;
+  uniform float uDepthCurve;
+  varying vec2 vUv;
+
+  void main() {
+    vUv = uv;
+    float g = max(uEdgeGuard, 0.001);
+    float edge = smoothstep(0.0, g, uv.x)
+               * smoothstep(0.0, g, 1.0 - uv.x)
+               * smoothstep(0.0, g, uv.y)
+               * smoothstep(0.0, g, 1.0 - uv.y);
+    float depth = texture2D(uDepthMap, uv).r;
+    float d = clamp(depth, 0.0, 1.0);
+    float curved = (0.25 * d) / (0.25 + (1.0 - d));
+    depth = mix(d, curved, clamp(uDepthCurve, 0.0, 1.0));
+    vec3 displaced = position;
+    displaced.z += (depth - 0.5) * uParallaxStrength * uIsParallax * edge;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+  }
+`;
+
+const MAIN_FRAG = `
+  uniform sampler2D uMap;
+  uniform float uAspect;
+  uniform vec4 uHighlightRect;
+  uniform float uHighlightEnabled;
+  uniform float uHighlightProgress;
+  uniform float uDimStrength;
+  uniform vec2 uFocusUv;
+  uniform float uFocusRadius;
+  uniform float uDofAmount;
+  uniform float uGrainAmount;
+  uniform float uGrainSize;
+  uniform float uVignetteAmount;
+  uniform float uTime;
+  varying vec2 vUv;
+
+  vec3 sampleBlur(vec2 uv, float r) {
+    if (r < 0.00025) {
+      return texture2D(uMap, uv).rgb;
+    }
+    vec2 aspectScale = vec2(1.0 / max(uAspect, 0.25), 1.0);
+    vec3 sum = texture2D(uMap, uv).rgb * 0.20;
+    sum += texture2D(uMap, clamp(uv + vec2( 1.0,  0.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uMap, clamp(uv + vec2(-1.0,  0.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uMap, clamp(uv + vec2( 0.0,  1.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uMap, clamp(uv + vec2( 0.0, -1.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uMap, clamp(uv + vec2( 0.7,  0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uMap, clamp(uv + vec2(-0.7,  0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uMap, clamp(uv + vec2( 0.7, -0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(uMap, clamp(uv + vec2(-0.7, -0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    return sum;
+  }
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  void main() {
+    float focusDist = length((vUv - uFocusUv) * vec2(uAspect, 1.0));
+    float blurR = clamp(max(0.0, focusDist - uFocusRadius) * uDofAmount, 0.0, 0.012);
+    vec3 col = sampleBlur(vUv, blurR);
+
+    // Umfeld-Abdunklung außerhalb des Highlight-Rechtecks
+    float insideX = smoothstep(uHighlightRect.x - 0.015, uHighlightRect.x, vUv.x)
+                  * (1.0 - smoothstep(uHighlightRect.z, uHighlightRect.z + 0.015, vUv.x));
+    float insideY = smoothstep(uHighlightRect.y - 0.015, uHighlightRect.y, vUv.y)
+                  * (1.0 - smoothstep(uHighlightRect.w, uHighlightRect.w + 0.015, vUv.y));
+    float inside = insideX * insideY;
+
+    float dimFactor = mix(1.0, 1.0 - uDimStrength * uHighlightProgress, (1.0 - inside) * uHighlightEnabled);
+    col *= dimFactor;
+
+    // Animierte Textmarker-/Unterstreichungslinie unterhalb des Ausschnitts
+    float sweepMaxX = mix(uHighlightRect.x, uHighlightRect.z, clamp(uHighlightProgress, 0.0, 1.0));
+    float onLineX = step(uHighlightRect.x, vUv.x) * step(vUv.x, sweepMaxX);
+    float onLineY = 1.0 - smoothstep(0.001, 0.008, abs(vUv.y - uHighlightRect.y));
+    float lineMask = onLineX * onLineY * uHighlightEnabled;
+    col = mix(col, vec3(0.92, 0.68, 0.25), lineMask * 0.72);
+
+    // Vignette
+    float vigDist = length((vUv - 0.5) * vec2(1.05, 1.0));
+    col *= 1.0 - smoothstep(0.42, 0.96, vigDist) * uVignetteAmount;
+
+    // Dezentes Filmkorn: sin-freier Hash auf gerasterten Kornzellen
+    vec2 grainCell = floor(gl_FragCoord.xy / max(uGrainSize, 1.0));
+    float seed = mod(floor(uTime * 12.0), 1024.0);
+    float grain = (hash21(grainCell + vec2(seed * 17.13, seed * 31.71)) - 0.5) * uGrainAmount;
+    col += grain;
+
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+  }
+`;
+
+const CUTOUT_VERT = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const CUTOUT_FRAG = `
+  uniform sampler2D uMap;
+  uniform vec2 uUvMin;
+  uniform vec2 uUvMax;
+  uniform float uHighlightAlpha;
+  uniform float uGrainAmount;
+  uniform float uGrainSize;
+  uniform float uVignetteAmount;
+  uniform float uTime;
+  varying vec2 vUv;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  void main() {
+    vec2 sampleUv = mix(uUvMin, uUvMax, vUv);
+    vec3 col = texture2D(uMap, sampleUv).rgb;
+
+    // Vignette über der Dokument-UV – exakt dieselbe Formel wie in MAIN_FRAG
+    float vigDist = length((sampleUv - 0.5) * vec2(1.05, 1.0));
+    col *= 1.0 - smoothstep(0.42, 0.96, vigDist) * uVignetteAmount;
+
+    // Filmkorn mit identischer hash21-Zelllogik wie in MAIN_FRAG
+    vec2 grainCell = floor(gl_FragCoord.xy / max(uGrainSize, 1.0));
+    float seed = mod(floor(uTime * 12.0), 1024.0);
+    float grain = (hash21(grainCell + vec2(seed * 17.13, seed * 31.71)) - 0.5) * uGrainAmount;
+    col += grain;
+
+    // Dezente goldene Rahmenlinie (schmaler, uHighlightAlpha-abhängig)
+    float border = max(
+      step(vUv.x, 0.008) + step(0.992, vUv.x),
+      step(vUv.y, 0.008) + step(0.992, vUv.y)
+    );
+    col = mix(col, vec3(0.90, 0.67, 0.27), clamp(border, 0.0, 1.0) * 0.28 * uHighlightAlpha);
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+  }
+`;
+
+const SHADOW_FRAG = `
+  uniform float uOpacity;
+  varying vec2 vUv;
+  void main() {
+    vec2 d = abs(vUv - 0.5) * 2.0;
+    float soft = (1.0 - smoothstep(0.72, 1.0, d.x)) * (1.0 - smoothstep(0.72, 1.0, d.y));
+    gl_FragColor = vec4(0.03, 0.02, 0.01, soft * uOpacity);
+  }
+`;
+
+async function boot() {
+  let THREE;
+  try {
+    THREE = await import('three');
+  } catch (err) {
+    showVendorError(err);
+    return;
+  }
+
+  const canvas = document.getElementById('stage');
+  const stageWrap = document.getElementById('stage-wrap');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0d0f12);
+
+  const camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.05, 50);
+
+  const state = {
+    mode: 'document',
+    duration: 6.0,
+    progress: 0.0,
+    playing: false,
+    loop: true,
+    aspect: 1280 / 900,
+    assets: {
+      original: 'demo_document.png',
+      depth: 'demo_depth.png',
+    },
+    cutout: {
+      enabled: true,
+      // Default sauber auf den blauen Stempel + das Wachssiegel der Demo-Urkunde
+      // ausgerichtet (Canvas-Box x=825..1145, y=560..770 bei 1280x900),
+      // damit kein Fließtext zerschnitten wird.
+      x: 0.635,
+      y: 0.61,
+      w: 0.27,
+      h: 0.26,
+      lift: 0.055,
+    },
+    effects: {
+      highlightEnabled: true,
+      parallaxStrength: 0.11,
+      edgeGuard: 0.05,
+      depthCurve: 0.0,
+      dofAmount: 0.014,
+      dimStrength: 0.46,
+      grainAmount: 0.05,
+      vignetteAmount: 0.26,
+      highlightAlways: false,
+      handheld: true,
+    },
+    keyframes: {
+      // Schräger 3D-Überflug (entspricht Preset "siegel"): seitlicher Winkelwechsel
+      // statt frontalem Zoom – das abgehobene Siegel gleitet sichtbar über dem Papier.
+      start: { pos: [-0.45, -0.46, 1.85], target: [0.05, -0.05, 0.0], fov: 36 },
+      end: { pos: [0.72, -0.10, 1.25], target: [0.36, -0.24, 0.04], fov: 32 },
+    },
+  };
+
+  let baseTex = null;
+  let depthTex = null;
+  let mainMesh = null;
+  let cutoutMesh = null;
+  let shadowMesh = null;
+  let planeW = state.aspect;
+  let planeH = 1.0;
+
+  const mainMat = new THREE.ShaderMaterial({
+    vertexShader: MAIN_VERT,
+    fragmentShader: MAIN_FRAG,
+    uniforms: {
+      uMap: { value: null },
+      uDepthMap: { value: null },
+      uIsParallax: { value: 0.0 },
+      uParallaxStrength: { value: state.effects.parallaxStrength },
+      uEdgeGuard: { value: state.effects.edgeGuard },
+      uDepthCurve: { value: state.effects.depthCurve },
+      uAspect: { value: state.aspect },
+      uHighlightRect: { value: new THREE.Vector4(...rectToUvVec4(state.cutout)) },
+      uHighlightEnabled: { value: 1.0 },
+      uHighlightProgress: { value: 0.0 },
+      uDimStrength: { value: state.effects.dimStrength },
+      uFocusUv: { value: new THREE.Vector2(0.77, 0.27) },
+      uFocusRadius: { value: 0.24 },
+      uDofAmount: { value: state.effects.dofAmount },
+      uGrainAmount: { value: state.effects.grainAmount },
+      uGrainSize: { value: 1.5 },
+      uVignetteAmount: { value: state.effects.vignetteAmount },
+      uTime: { value: 0.0 },
+    },
+  });
+
+  const cutoutMat = new THREE.ShaderMaterial({
+    vertexShader: CUTOUT_VERT,
+    fragmentShader: CUTOUT_FRAG,
+    uniforms: {
+      uMap: { value: null },
+      uUvMin: { value: new THREE.Vector2(0, 0) },
+      uUvMax: { value: new THREE.Vector2(1, 1) },
+      uHighlightAlpha: { value: 0.0 },
+      // Identische Werte wie mainMat – wird jeden Frame in renderAtProgress synchronisiert
+      uGrainAmount: { value: state.effects.grainAmount },
+      uGrainSize: { value: 1.5 },
+      uVignetteAmount: { value: state.effects.vignetteAmount },
+      uTime: { value: 0.0 },
+    },
+  });
+
+  const shadowMat = new THREE.ShaderMaterial({
+    vertexShader: CUTOUT_VERT,
+    fragmentShader: SHADOW_FRAG,
+    transparent: true,
+    depthWrite: false,
+    uniforms: { uOpacity: { value: 0.0 } },
+  });
+
+  function makeCanvasTexture(canvasEl) {
+    const tex = new THREE.CanvasTexture(canvasEl);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    // Raw ShaderMaterial: Bytes unverändert durchreichen (kein Doppel-Gamma über Three-Versionen)
+    if ('colorSpace' in tex) tex.colorSpace = THREE.NoColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function rebuildMainPlane() {
+    if (mainMesh) {
+      scene.remove(mainMesh);
+      mainMesh.geometry.dispose();
+    }
+    planeH = 1.0;
+    planeW = state.aspect;
+    const geo = new THREE.PlaneGeometry(planeW, planeH, 128, 128);
+    mainMesh = new THREE.Mesh(geo, mainMat);
+    scene.add(mainMesh);
+    mainMat.uniforms.uAspect.value = state.aspect;
+    rebuildCutoutMeshes();
+  }
+
+  function rebuildCutoutMeshes() {
+    if (cutoutMesh) {
+      scene.remove(cutoutMesh);
+      cutoutMesh.geometry.dispose();
+    }
+    if (shadowMesh) {
+      scene.remove(shadowMesh);
+      shadowMesh.geometry.dispose();
+    }
+    const r = state.cutout;
+    // Einzige Quelle für Geometrie, Position und alle UV-Uniforms:
+    // rectToUvVec4(state.cutout) -> deckungsgleich über cutoutMesh, uHighlightRect,
+    // uFocusUv und uUvMin/uUvMax (keine abweichenden Offsets/Vorzeichen).
+    const [minX, minY, maxX, maxY] = rectToUvVec4(r);
+    const cutW = (maxX - minX) * planeW;
+    const cutH = (maxY - minY) * planeH;
+    const localX = ((minX + maxX) * 0.5 - 0.5) * planeW;
+    const localY = ((minY + maxY) * 0.5 - 0.5) * planeH;
+
+    shadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(cutW * 1.12, cutH * 1.12), shadowMat);
+    shadowMesh.position.set(localX, localY, 0.004);
+    scene.add(shadowMesh);
+
+    cutoutMesh = new THREE.Mesh(new THREE.PlaneGeometry(cutW, cutH), cutoutMat);
+    cutoutMesh.position.set(localX, localY, 0.006);
+    scene.add(cutoutMesh);
+
+    mainMat.uniforms.uHighlightRect.value.set(minX, minY, maxX, maxY);
+    mainMat.uniforms.uFocusUv.value.set((minX + maxX) * 0.5, (minY + maxY) * 0.5);
+    cutoutMat.uniforms.uUvMin.value.set(minX, minY);
+    cutoutMat.uniforms.uUvMax.value.set(maxX, maxY);
+  }
+
+  function setTextures(newBaseTex, newDepthTex, width, height) {
+    if (newBaseTex) {
+      if (baseTex) baseTex.dispose();
+      baseTex = newBaseTex;
+      mainMat.uniforms.uMap.value = baseTex;
+      cutoutMat.uniforms.uMap.value = baseTex;
+      state.aspect = Math.max(0.25, width / Math.max(1, height));
+      rebuildMainPlane();
+    }
+    if (newDepthTex) {
+      if (depthTex) depthTex.dispose();
+      depthTex = newDepthTex;
+      mainMat.uniforms.uDepthMap.value = depthTex;
+    }
+  }
+
+  function loadDemoAssets() {
+    const docCanvas = createDemoDocumentCanvas();
+    const depCanvas = createDemoDepthCanvas();
+    state.assets.original = 'demo_document.png';
+    state.assets.depth = 'demo_depth.png';
+    setTextures(makeCanvasTexture(docCanvas), makeCanvasTexture(depCanvas), docCanvas.width, docCanvas.height);
+  }
+
+  function loadImageFile(file, target) {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const tex = new THREE.Texture(img);
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      if ('colorSpace' in tex) tex.colorSpace = THREE.NoColorSpace;
+      tex.needsUpdate = true;
+
+      if (target === 'base') {
+        state.assets.original = file.name;
+        setTextures(tex, null, img.naturalWidth, img.naturalHeight);
+      } else {
+        state.assets.depth = file.name;
+        setTextures(null, tex, 1, 1);
+      }
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+  }
+
+  // Kamera-Zustand (für manuelle Maussteuerung getrennt von Keyframes)
+  const liveCam = {
+    pos: new THREE.Vector3(...state.keyframes.start.pos),
+    target: new THREE.Vector3(...state.keyframes.start.target),
+    fov: state.keyframes.start.fov,
+    manualOverride: false,
+  };
+
+  function applyPreset(name) {
+    if (name === 'archivar') {
+      state.mode = 'document';
+      state.cutout.enabled = false;
+      state.effects.highlightEnabled = true;
+      state.keyframes = {
+        // Ruhiger diagonaler Überflug statt reinem Zoom
+        start: { pos: [-0.38, -0.32, 2.05], target: [-0.08, 0.02, 0.0], fov: 35 },
+        end: { pos: [0.36, -0.04, 1.55], target: [0.12, -0.08, 0.0], fov: 33 },
+      };
+    } else if (name === 'siegel') {
+      state.mode = 'document';
+      state.cutout.enabled = true;
+      state.cutout.x = 0.635;
+      state.cutout.y = 0.61;
+      state.cutout.w = 0.27;
+      state.cutout.h = 0.26;
+      state.cutout.lift = 0.055;
+      state.effects.highlightEnabled = true;
+      state.keyframes = {
+        // Schräger 3D-Überflug: Start links/tief schräg über das Blatt blickend,
+        // Ende weit rechts/näher am Stempel vorbei schwenkend (spürbarer
+        // seitlicher Winkelwechsel, damit das Siegel über dem Papier gleitet).
+        start: { pos: [-0.45, -0.46, 1.85], target: [0.05, -0.05, 0.0], fov: 36 },
+        end: { pos: [0.72, -0.10, 1.25], target: [0.36, -0.24, 0.04], fov: 32 },
+      };
+    } else if (name === 'pushin') {
+      state.mode = 'photo_parallax';
+      state.cutout.enabled = false;
+      state.effects.highlightEnabled = false;
+      state.keyframes = {
+        start: { pos: [-0.14, 0.04, 2.15], target: [0.0, 0.0, 0.0], fov: 35 },
+        end: { pos: [0.12, -0.02, 1.56], target: [0.04, 0.0, 0.0], fov: 33 },
+      };
+    }
+    liveCam.manualOverride = false;
+    syncUiFromState();
+    rebuildCutoutMeshes();
+  }
+
+  // UI-Bindings
+  const el = (id) => document.getElementById(id);
+  const modeSel = el('mode');
+  const panelDoc = el('panel-doc');
+  const panelParallax = el('panel-parallax');
+  const scrub = el('scrub');
+  const timeReadout = el('time-readout');
+  const playBtn = el('btn-play');
+
+  // Sidebar in 4 Schritt-Tabs unterteilen (reine UI-Umschaltung)
+  const tabBtns = Array.from(document.querySelectorAll('.tab-btn'));
+  let activeTab = 'source';
+  tabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeTab = btn.dataset.tab;
+      tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.tab-panel').forEach((p) => {
+        p.classList.toggle('hidden', p.id !== 'tab-' + btn.dataset.tab);
+      });
+    });
+  });
+
+  // Prozent-Anzeige für Slider (nur UI, ändert keine State-Werte)
+  function pctOf(input) {
+    const v = parseFloat(input.value);
+    const m = parseFloat(input.max);
+    if (!isFinite(v) || !isFinite(m) || m <= 0) return '';
+    return Math.round((v / m) * 100) + ' %';
+  }
+
+  // Modus-Zeile im Sidebar-Kopf: zeigt die aktive Quelle
+  let activeSourceLabel = 'Demo';
+  function updateModeLine() {
+    const m = el('mode-line');
+    if (m) m.textContent = 'Aktiv: ' + activeSourceLabel;
+  }
+
+  // Kamera-Statuszeile in Tab 2
+  const camStatusEl = el('cam-status');
+  function setCamStatus(text) {
+    if (camStatusEl) camStatusEl.textContent = text;
+  }
+  function camStatusFromProgress() {
+    const p = state.progress;
+    if (p <= 0.001) setCamStatus('Vorschau: Start');
+    else if (p >= 0.999) setCamStatus('Vorschau: Ende');
+    else setCamStatus('Vorschau: Zwischenposition');
+  }
+
+  // Safe-Frame: Hilfslinie über der Bühne, die das Export-Seitenverhältnis markiert
+  function updateSafeFrame() {
+    const frame = el('safe-frame');
+    if (!frame) return;
+    if (isExporting) { frame.style.display = 'none'; return; }
+    frame.style.display = '';
+    const resSel = el('export-resolution');
+    const parts = (resSel ? resSel.value : '1920x1080').split('x');
+    const aw = Math.max(2, parseInt(parts[0], 10) || 1920);
+    const ah = Math.max(2, parseInt(parts[1], 10) || 1080);
+    const sw = Math.max(1, stageWrap.clientWidth);
+    const sh = Math.max(1, stageWrap.clientHeight);
+    const target = aw / ah;
+    let w;
+    let h;
+    if (sw / sh > target) { h = sh; w = sh * target; } else { w = sw; h = sw / target; }
+    frame.style.width = Math.round(w) + 'px';
+    frame.style.height = Math.round(h) + 'px';
+    frame.style.left = Math.round((sw - w) / 2) + 'px';
+    frame.style.top = Math.round((sh - h) / 2) + 'px';
+    const label = el('safe-frame-label');
+    if (label) label.textContent = aw + '×' + ah;
+  }
+
+  function syncUiFromState() {
+    modeSel.value = state.mode;
+    const isDoc = state.mode === 'document';
+    panelDoc.classList.toggle('hidden', !isDoc);
+    panelParallax.classList.toggle('hidden', isDoc);
+
+    el('cutout-enabled').checked = state.cutout.enabled;
+    el('highlight-enabled').checked = state.effects.highlightEnabled;
+    el('highlight-always').checked = state.effects.highlightAlways;
+    el('cut-x').value = state.cutout.x;
+    el('cut-y').value = state.cutout.y;
+    el('cut-w').value = state.cutout.w;
+    el('cut-h').value = state.cutout.h;
+    el('cut-lift').value = state.cutout.lift;
+    el('parallax-strength').value = state.effects.parallaxStrength;
+    el('edge-guard').value = state.effects.edgeGuard;
+    el('depth-curve').value = state.effects.depthCurve;
+    el('dof-amount').value = state.effects.dofAmount;
+    el('dim-strength').value = state.effects.dimStrength;
+    el('dim-strength').disabled = !isDoc;
+    el('dim-mode-hint').textContent = isDoc ? '(ab Fahrtbeginn oder Checkbox)' : '(nur Dokumenten-Modus)';
+    el('grain-amount').value = state.effects.grainAmount;
+    el('vignette-amount').value = state.effects.vignetteAmount;
+    el('handheld').checked = state.effects.handheld;
+    el('duration').value = state.duration;
+    el('loop').checked = state.loop;
+
+    // Rohe Werte + Prozent-Anzeige (nur UI)
+    el('val-cx').textContent = state.cutout.x.toFixed(2) + ' · ' + pctOf(el('cut-x'));
+    el('val-cy').textContent = state.cutout.y.toFixed(2) + ' · ' + pctOf(el('cut-y'));
+    el('val-cw').textContent = state.cutout.w.toFixed(2) + ' · ' + pctOf(el('cut-w'));
+    el('val-ch').textContent = state.cutout.h.toFixed(2) + ' · ' + pctOf(el('cut-h'));
+    el('val-lift').textContent = state.cutout.lift.toFixed(3) + ' · ' + pctOf(el('cut-lift'));
+    el('val-px').textContent = state.effects.parallaxStrength.toFixed(3) + ' · ' + pctOf(el('parallax-strength'));
+    el('val-eg').textContent = state.effects.edgeGuard.toFixed(3) + ' · ' + pctOf(el('edge-guard'));
+    el('val-dc').textContent = state.effects.depthCurve.toFixed(2) + ' · ' + pctOf(el('depth-curve'));
+    el('val-dof').textContent = state.effects.dofAmount.toFixed(3) + ' · ' + pctOf(el('dof-amount'));
+    el('val-dim').textContent = state.effects.dimStrength.toFixed(2) + ' · ' + pctOf(el('dim-strength'));
+    el('val-grain').textContent = state.effects.grainAmount.toFixed(3) + ' · ' + pctOf(el('grain-amount'));
+    el('val-vig').textContent = state.effects.vignetteAmount.toFixed(2) + ' · ' + pctOf(el('vignette-amount'));
+
+    // Tiefen-Backend im Dokumenten-Modus optisch in den Hintergrund stellen
+    const depthFs = el('depth-fieldset');
+    if (depthFs) depthFs.classList.toggle('dimmed', isDoc);
+
+    updateModeLine();
+    camStatusFromProgress();
+  }
+
+  modeSel.addEventListener('change', () => {
+    state.mode = modeSel.value;
+    syncUiFromState();
+  });
+
+  document.querySelectorAll('[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+  });
+
+  el('file-image').addEventListener('change', (e) => { activeProjectId = null; activeSourceLabel = 'Lokale Datei'; updateModeLine(); loadImageFile(e.target.files[0], 'base'); });
+  el('file-depth').addEventListener('change', (e) => { activeProjectId = null; activeSourceLabel = 'Lokale Datei'; updateModeLine(); loadImageFile(e.target.files[0], 'depth'); });
+  el('btn-demo').addEventListener('click', () => { activeProjectId = null; activeSourceLabel = 'Demo-Urkunde'; updateModeLine(); loadDemoAssets(); });
+
+  function bindCutoutSlider(id, key) {
+    el(id).addEventListener('input', () => {
+      state.cutout[key] = parseFloat(el(id).value);
+      // Rechteck im Bild halten
+      state.cutout.x = Math.min(state.cutout.x, 1.0 - state.cutout.w);
+      state.cutout.y = Math.min(state.cutout.y, 1.0 - state.cutout.h);
+      syncUiFromState();
+      rebuildCutoutMeshes();
+    });
+  }
+  bindCutoutSlider('cut-x', 'x');
+  bindCutoutSlider('cut-y', 'y');
+  bindCutoutSlider('cut-w', 'w');
+  bindCutoutSlider('cut-h', 'h');
+  el('cut-lift').addEventListener('input', () => {
+    state.cutout.lift = parseFloat(el('cut-lift').value);
+    syncUiFromState();
+  });
+  el('cutout-enabled').addEventListener('change', () => {
+    state.cutout.enabled = el('cutout-enabled').checked;
+  });
+  el('highlight-enabled').addEventListener('change', () => {
+    state.effects.highlightEnabled = el('highlight-enabled').checked;
+  });
+  el('highlight-always').addEventListener('change', () => {
+    state.effects.highlightAlways = el('highlight-always').checked;
+  });
+
+  function bindEffectSlider(id, key) {
+    el(id).addEventListener('input', () => {
+      state.effects[key] = parseFloat(el(id).value);
+      syncUiFromState();
+    });
+  }
+  bindEffectSlider('parallax-strength', 'parallaxStrength');
+  bindEffectSlider('edge-guard', 'edgeGuard');
+  bindEffectSlider('depth-curve', 'depthCurve');
+  bindEffectSlider('dof-amount', 'dofAmount');
+  bindEffectSlider('dim-strength', 'dimStrength');
+  bindEffectSlider('grain-amount', 'grainAmount');
+  bindEffectSlider('vignette-amount', 'vignetteAmount');
+  el('handheld').addEventListener('change', () => {
+    state.effects.handheld = el('handheld').checked;
+  });
+
+  el('duration').addEventListener('change', () => {
+    state.duration = Math.max(1.0, parseFloat(el('duration').value) || 6.0);
+  });
+  el('loop').addEventListener('change', () => {
+    state.loop = el('loop').checked;
+  });
+
+  playBtn.addEventListener('click', () => {
+    state.playing = !state.playing;
+    if (state.playing) liveCam.manualOverride = false;
+    playBtn.textContent = state.playing ? 'Pause' : 'Play';
+    updateCutoutOverlay(); // Overlay nur im Ruhezustand zeigen (während Play verdeckt)
+  });
+
+  scrub.addEventListener('input', () => {
+    state.progress = parseFloat(scrub.value);
+    liveCam.manualOverride = false;
+    camStatusFromProgress();
+  });
+
+  el('btn-set-start').addEventListener('click', () => {
+    state.keyframes.start = {
+      pos: [Number(liveCam.pos.x.toFixed(3)), Number(liveCam.pos.y.toFixed(3)), Number(liveCam.pos.z.toFixed(3))],
+      target: [Number(liveCam.target.x.toFixed(3)), Number(liveCam.target.y.toFixed(3)), Number(liveCam.target.z.toFixed(3))],
+      fov: liveCam.fov,
+    };
+  });
+  el('btn-set-end').addEventListener('click', () => {
+    state.keyframes.end = {
+      pos: [Number(liveCam.pos.x.toFixed(3)), Number(liveCam.pos.y.toFixed(3)), Number(liveCam.pos.z.toFixed(3))],
+      target: [Number(liveCam.target.x.toFixed(3)), Number(liveCam.target.y.toFixed(3)), Number(liveCam.target.z.toFixed(3))],
+      fov: liveCam.fov,
+    };
+  });
+
+  // Ansicht auf einen Fahrplan-Punkt setzen (ohne den State zu ändern)
+  function setLiveCamFromKeyframe(kf) {
+    liveCam.pos.set(kf.pos[0], kf.pos[1], kf.pos[2]);
+    liveCam.target.set(kf.target[0], kf.target[1], kf.target[2]);
+    liveCam.fov = kf.fov;
+    liveCam.manualOverride = true;
+  }
+  el('btn-view-start').addEventListener('click', () => {
+    setLiveCamFromKeyframe(state.keyframes.start);
+    setCamStatus('Vorschau: Start');
+  });
+  el('btn-view-end').addEventListener('click', () => {
+    setLiveCamFromKeyframe(state.keyframes.end);
+    setCamStatus('Vorschau: Ende');
+  });
+  el('btn-reset-view').addEventListener('click', () => {
+    liveCam.manualOverride = false;
+    camStatusFromProgress();
+  });
+
+  el('btn-export-json').addEventListener('click', () => {
+    const projectJson = {
+      schema_version: projectMeta.schema_version,
+      mode: state.mode,
+      fps: projectMeta.fps,
+      duration: state.duration,
+      resolution: projectMeta.resolution,
+      assets: {
+        original: state.assets.original,
+        stage: state.assets.stage || 'stage.png',
+        depth: state.assets.depth || 'depth_16bit.png',
+      },
+      cutout: state.cutout,
+      effects: state.effects,
+      keyframes: state.keyframes,
+    };
+    const blob = new Blob([JSON.stringify(projectJson, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'project.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  // Einfache Maussteuerung ohne OrbitControls-Addon
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  canvas.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    liveCam.manualOverride = true;
+    state.playing = false;
+    playBtn.textContent = 'Play';
+    setCamStatus('Manuell verschoben – noch nicht gespeichert');
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const dx = (e.clientX - lastX) / Math.max(200, canvas.clientWidth);
+    const dy = (e.clientY - lastY) / Math.max(200, canvas.clientHeight);
+    lastX = e.clientX;
+    lastY = e.clientY;
+    liveCam.pos.x -= dx * 1.4;
+    liveCam.pos.y += dy * 1.4;
+    liveCam.target.x -= dx * 0.55;
+    liveCam.target.y += dy * 0.55;
+  });
+  canvas.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    liveCam.manualOverride = true;
+    state.playing = false;
+    playBtn.textContent = 'Play';
+    setCamStatus('Manuell verschoben – noch nicht gespeichert');
+    liveCam.pos.z = Math.min(4.2, Math.max(0.6, liveCam.pos.z + e.deltaY * 0.0012));
+  }, { passive: false });
+
+  // ---------- SVG-Fokusfeld-Overlay (reine Einstell-Hilfe, niemals Teil des Exports) ----------
+  const cutoutOverlay = el('cutout-overlay');
+  const cutoutPolyBg = el('cutout-poly-bg');
+  const cutoutPoly = el('cutout-poly');
+  const cutoutLabel = el('cutout-label');
+  const cutoutCornerGs = Array.from(cutoutOverlay.querySelectorAll('g[data-corner]'));
+  const raycaster = new THREE.Raycaster();
+  const dragPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  const dragHitPoint = new THREE.Vector3();
+  let cutoutDrag = null; // { mode: 'resize'|'move', corner, offX, offY }
+
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
+  function shouldShowCutoutOverlay() {
+    const cb = el('show-cutout-overlay');
+    return !!(cb && cb.checked) && activeTab === 'focus' && state.mode === 'document' && !isExporting && !state.playing;
+  }
+
+  // Welt-Ebene der Dokument-Ebene (mainMesh, lokales z=0) für den Raycaster
+  function updateDragPlane() {
+    if (!mainMesh) return;
+    mainMesh.updateMatrixWorld();
+    const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(mainMesh.quaternion);
+    const origin = new THREE.Vector3(0, 0, 0);
+    mainMesh.localToWorld(origin);
+    dragPlane.setFromNormalAndCoplanarPoint(normal, origin);
+  }
+
+  // Cursor -> normalisierte Bildkoordinaten (nx, ny; y=0 oben) via Ray-Ebenen-Schnitt
+  function clientToImageCoords(clientX, clientY) {
+    if (!mainMesh) return null;
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
+      -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1),
+    );
+    raycaster.setFromCamera(ndc, camera);
+    const hit = raycaster.ray.intersectPlane(dragPlane, dragHitPoint);
+    if (!hit) return null;
+    mainMesh.worldToLocal(dragHitPoint);
+    return [clamp01(dragHitPoint.x / planeW + 0.5), clamp01(0.5 - dragHitPoint.y / planeH)];
+  }
+
+  // Eine Ecke ziehen: gegenüberliegende Ecke bleibt fest, Min-Größe 0.04, Rechteck in [0,1]
+  function applyCornerDrag(corner, nx, ny) {
+    const r = state.cutout;
+    const MIN = 0.04;
+    const fx = (corner === 'tl' || corner === 'bl') ? r.x + r.w : r.x;
+    const fy = (corner === 'tl' || corner === 'tr') ? r.y + r.h : r.y;
+    let w;
+    let h;
+    let x;
+    let y;
+    if (corner === 'tl') { w = Math.max(MIN, fx - nx); x = fx - w; h = Math.max(MIN, fy - ny); y = fy - h; }
+    else if (corner === 'tr') { w = Math.max(MIN, nx - fx); x = fx; h = Math.max(MIN, fy - ny); y = fy - h; }
+    else if (corner === 'br') { w = Math.max(MIN, nx - fx); x = fx; h = Math.max(MIN, ny - fy); y = fy; }
+    else { w = Math.max(MIN, fx - nx); x = fx - w; h = Math.max(MIN, ny - fy); y = fy; } // bl
+    w = Math.min(w, 1.0);
+    h = Math.min(h, 1.0);
+    r.x = Math.min(Math.max(0, x), 1.0 - w);
+    r.y = Math.min(Math.max(0, y), 1.0 - h);
+    r.w = w;
+    r.h = h;
+  }
+
+  // Innenfläche verschieben: Offset merken, Width/Height unverändert, Rechteck bleibt in [0,1]
+  function applyMoveDrag(nx, ny) {
+    const r = state.cutout;
+    r.x = Math.min(Math.max(0, nx - cutoutDrag.offX), 1.0 - r.w);
+    r.y = Math.min(Math.max(0, ny - cutoutDrag.offY), 1.0 - r.h);
+  }
+
+  function onCutoutPointerMove(e) {
+    if (!cutoutDrag) return;
+    const coords = clientToImageCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    if (cutoutDrag.mode === 'resize') applyCornerDrag(cutoutDrag.corner, coords[0], coords[1]);
+    else applyMoveDrag(coords[0], coords[1]);
+    rebuildCutoutMeshes();
+    syncUiFromState();
+    updateCutoutOverlay();
+  }
+
+  function endCutoutDrag(e) {
+    if (!cutoutDrag) return;
+    cutoutDrag = null;
+    if (e && e.pointerId !== undefined) {
+      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) { /* bereits freigegeben */ }
+    }
+  }
+
+  cutoutCornerGs.forEach((g) => {
+    const hit = g.querySelector('.cutout-hit');
+    hit.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      updateDragPlane();
+      cutoutDrag = { mode: 'resize', corner: g.dataset.corner, offX: 0, offY: 0 };
+      try { hit.setPointerCapture(e.pointerId); } catch (_) { /* ohne Capture weiter */ }
+    });
+    hit.addEventListener('pointermove', onCutoutPointerMove);
+    hit.addEventListener('pointerup', endCutoutDrag);
+    hit.addEventListener('pointercancel', endCutoutDrag);
+  });
+
+  cutoutPolyBg.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    updateDragPlane();
+    const coords = clientToImageCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    cutoutDrag = { mode: 'move', corner: null, offX: coords[0] - state.cutout.x, offY: coords[1] - state.cutout.y };
+    try { cutoutPolyBg.setPointerCapture(e.pointerId); } catch (_) { /* ohne Capture weiter */ }
+  });
+  cutoutPolyBg.addEventListener('pointermove', onCutoutPointerMove);
+  cutoutPolyBg.addEventListener('pointerup', endCutoutDrag);
+  cutoutPolyBg.addEventListener('pointercancel', endCutoutDrag);
+
+  el('show-cutout-overlay').addEventListener('change', updateCutoutOverlay);
+
+  // Projektion der vier Cutout-Ecken (lokale z=0-Ebene von mainMesh) in SVG-Pixel
+  function updateCutoutOverlay() {
+    if (!shouldShowCutoutOverlay() || !mainMesh) {
+      cutoutOverlay.style.display = 'none';
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    cutoutOverlay.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    cutoutOverlay.style.display = 'block';
+
+    // Gleiche Vorzeichen-Konvention wie rebuildCutoutMeshes(): state.cutout.y=0 ist
+    // OBEN (Bildkoordinaten), lokale y-Achse zeigt nach oben -> localY = (0.5 - ny) * planeH.
+    const r = state.cutout;
+    const lx0 = (r.x - 0.5) * planeW;
+    const lx1 = (r.x + r.w - 0.5) * planeW;
+    const lyTop = (0.5 - r.y) * planeH;
+    const lyBottom = (0.5 - (r.y + r.h)) * planeH;
+    const localCorners = [
+      [lx0, lyTop], [lx1, lyTop], [lx1, lyBottom], [lx0, lyBottom],
+    ];
+
+    mainMesh.updateMatrixWorld();
+    const v = new THREE.Vector3();
+    const pts = [];
+    for (const [lx, ly] of localCorners) {
+      v.set(lx, ly, 0);
+      mainMesh.localToWorld(v);
+      v.project(camera);
+      if (v.z > 1 || v.z < -1) {
+        cutoutOverlay.style.display = 'none';
+        return;
+      }
+      pts.push((v.x * 0.5 + 0.5) * w, (-v.y * 0.5 + 0.5) * h);
+    }
+    const ptsStr = [];
+    for (let i = 0; i < 4; i++) ptsStr.push(`${pts[i * 2].toFixed(1)},${pts[i * 2 + 1].toFixed(1)}`);
+    const ptsJoined = ptsStr.join(' ');
+    cutoutPolyBg.setAttribute('points', ptsJoined);
+    cutoutPoly.setAttribute('points', ptsJoined);
+
+    const cornerIdx = { tl: 0, tr: 1, br: 2, bl: 3 };
+    cutoutCornerGs.forEach((g) => {
+      const idx = cornerIdx[g.dataset.corner];
+      g.setAttribute('transform', `translate(${pts[idx * 2].toFixed(1)} ${pts[idx * 2 + 1].toFixed(1)})`);
+    });
+
+    // Label nahe der oberen linken Ecke (innen)
+    cutoutLabel.setAttribute('x', (pts[0] + 8).toFixed(1));
+    cutoutLabel.setAttribute('y', (pts[1] + 16).toFixed(1));
+  }
+
+  function resize() {
+    const w = Math.max(1, stageWrap.clientWidth);
+    const h = Math.max(1, stageWrap.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    updateSafeFrame();
+    updateCutoutOverlay();
+  }
+  window.addEventListener('resize', resize);
+  el('export-resolution').addEventListener('change', updateSafeFrame);
+
+  // ---------- Backend-Anbindung (optional; ohne Backend läuft alles offline weiter) ----------
+  let activeProjectId = null;
+  let isExporting = false; // true, solange der Video-Export Frames rendert (pausiert die Live-Animation)
+  let projectMeta = { schema_version: 1, fps: 25, resolution: [1920, 1080] };
+
+  const backendStatusEl = el('backend-status');
+  const actionStatusEl = el('action-status');
+  const projectSelectEl = el('project-select');
+  const backendControls = [
+    el('btn-refresh-projects'), el('backend-upload'), el('backend-project-name'),
+    el('btn-create-project'), el('depth-backend'), el('btn-run-depth'), el('btn-save-project'),
+  ];
+
+  function setBackendStatus(msg, isError) {
+    backendStatusEl.textContent = msg;
+    backendStatusEl.classList.toggle('error', !!isError);
+  }
+
+  function setActionStatus(msg, isError) {
+    actionStatusEl.textContent = msg || '';
+    actionStatusEl.classList.toggle('error', !!isError);
+  }
+
+  function setBackendControlsEnabled(enabled) {
+    for (const c of backendControls) {
+      if (c) c.disabled = !enabled;
+    }
+    projectSelectEl.disabled = !enabled;
+  }
+
+  async function apiJson(url, opts) {
+    const res = await fetch(url, opts);
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const body = await res.json();
+        detail = (body && body.detail) ? String(body.detail) : '';
+      } catch (_) { /* Antwort war kein JSON */ }
+      throw new Error(`${res.status} ${res.statusText}${detail ? ' – ' + detail : ''}`);
+    }
+    return res.json();
+  }
+
+  function serverFileUrl(projectId, filename) {
+    return `/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(filename)}?t=${Date.now()}`;
+  }
+
+  function loadServerTexture(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const tex = new THREE.Texture(img);
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        if ('colorSpace' in tex) tex.colorSpace = THREE.NoColorSpace;
+        tex.needsUpdate = true;
+        resolve(tex);
+      };
+      img.onerror = () => reject(new Error('Bild nicht ladbar: ' + url));
+      img.src = url;
+    });
+  }
+
+  async function refreshProjectList() {
+    try {
+      const projects = await apiJson('/api/projects');
+      projectSelectEl.innerHTML = '';
+      if (!Array.isArray(projects) || projects.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'Keine Projekte vorhanden';
+        projectSelectEl.appendChild(opt);
+        setBackendStatus('Backend online · noch keine Projekte');
+        return;
+      }
+      for (const p of projects) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        const dur = (typeof p.duration === 'number') ? ` · ${p.duration.toFixed(1)} s` : '';
+        opt.textContent = `${p.id}${p.mode ? ' · ' + p.mode : ''}${dur}`;
+        projectSelectEl.appendChild(opt);
+      }
+      setBackendStatus(`Backend online · ${projects.length} Projekt(e)`);
+    } catch (err) {
+      setActionStatus('Projektliste nicht abrufbar: ' + err.message, true);
+    }
+  }
+
+  async function loadProjectById(projectId) {
+    if (!projectId) return;
+    try {
+      const project = await apiJson(`/api/projects/${encodeURIComponent(projectId)}`);
+      activeProjectId = projectId;
+      activeSourceLabel = projectId;
+      updateModeLine();
+      projectMeta = {
+        schema_version: project.schema_version || 1,
+        fps: project.fps || 25,
+        resolution: project.resolution || [1920, 1080],
+      };
+      if (project.mode) state.mode = project.mode;
+      if (typeof project.duration === 'number') state.duration = project.duration;
+      if (project.cutout) Object.assign(state.cutout, project.cutout);
+      if (project.effects) Object.assign(state.effects, project.effects);
+      state.effects.highlightAlways = state.effects.highlightAlways ?? false;
+      if (project.keyframes) state.keyframes = project.keyframes;
+      const assets = project.assets || {};
+      state.assets = Object.assign({}, state.assets, assets);
+
+      liveCam.manualOverride = false;
+      state.playing = false;
+      playBtn.textContent = 'Play';
+      syncUiFromState();
+      rebuildCutoutMeshes();
+
+      // Bühne laden: stage → work → original (das erste, das existiert)
+      const candidates = [assets.stage, assets.work, assets.original].filter(Boolean);
+      let newBaseTex = null;
+      for (const name of candidates) {
+        try {
+          newBaseTex = await loadServerTexture(serverFileUrl(projectId, name));
+          break;
+        } catch (_) { /* nächstes Asset probieren */ }
+      }
+      let newDepthTex = null;
+      if (assets.depth) {
+        try {
+          newDepthTex = await loadServerTexture(serverFileUrl(projectId, assets.depth));
+        } catch (_) { /* Tiefenkarte bleibt ggf. leer */ }
+      }
+      if (newBaseTex) {
+        setTextures(newBaseTex, newDepthTex, newBaseTex.image.naturalWidth, newBaseTex.image.naturalHeight);
+      } else if (newDepthTex) {
+        setTextures(null, newDepthTex, 1, 1);
+      }
+      setActionStatus(`Projekt „${projectId}" geladen.`);
+    } catch (err) {
+      setActionStatus(`Projekt ${projectId} nicht ladbar: ${err.message}`, true);
+    }
+  }
+
+  async function createProjectFromFile() {
+    const fileInput = el('backend-upload');
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) {
+      setActionStatus('Bitte zuerst ein Bild im Upload-Feld auswählen.', true);
+      return;
+    }
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('mode', state.mode || 'document');
+    const name = el('backend-project-name').value.trim();
+    if (name) fd.append('name', name);
+    try {
+      setActionStatus('Projekt wird angelegt …');
+      const result = await apiJson('/api/projects', { method: 'POST', body: fd });
+      fileInput.value = '';
+      el('backend-project-name').value = '';
+      await refreshProjectList();
+      if (result && result.id) {
+        projectSelectEl.value = result.id;
+        await loadProjectById(result.id);
+      }
+    } catch (err) {
+      setActionStatus('Projekt anlegen fehlgeschlagen: ' + err.message, true);
+    }
+  }
+
+  async function runDepthJob() {
+    if (!activeProjectId) {
+      setActionStatus('Kein Projekt aktiv – bitte erst ein Projekt laden oder anlegen.', true);
+      return;
+    }
+    const backend = el('depth-backend').value || 'auto';
+    const btn = el('btn-run-depth');
+    btn.disabled = true;
+    setActionStatus(`Tiefen-Berechnung läuft (Backend: ${backend}) …`);
+    try {
+      const result = await apiJson(
+        `/api/projects/${encodeURIComponent(activeProjectId)}/depth?backend=${encodeURIComponent(backend)}`,
+        { method: 'POST' }
+      );
+      const depthAsset = (result && result.depth_asset) || 'depth_16bit.png';
+      state.assets.depth = depthAsset;
+      try {
+        const depthTex = await loadServerTexture(serverFileUrl(activeProjectId, depthAsset));
+        setTextures(null, depthTex, 1, 1);
+      } catch (_) { /* Tiefenkarte bleibt wie sie ist */ }
+      const used = (result && result.backend_used) ? result.backend_used : backend;
+      const device = (result && result.device) ? ` auf ${result.device}` : '';
+      setActionStatus(`Tiefe berechnet (Backend: ${used}${device}).`);
+    } catch (err) {
+      setActionStatus('Tiefen-Berechnung fehlgeschlagen: ' + err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function saveProjectToServer() {
+    if (!activeProjectId) {
+      setActionStatus('Kein Projekt aktiv – Speichern nicht möglich.', true);
+      return;
+    }
+    const body = {
+      schema_version: projectMeta.schema_version,
+      mode: state.mode,
+      fps: projectMeta.fps,
+      duration: state.duration,
+      resolution: projectMeta.resolution,
+      assets: {
+        original: state.assets.original,
+        stage: state.assets.stage,
+        depth: state.assets.depth,
+      },
+      cutout: state.cutout,
+      effects: state.effects,
+      keyframes: state.keyframes,
+    };
+    try {
+      setActionStatus('Projekt wird gespeichert …');
+      await apiJson(`/api/projects/${encodeURIComponent(activeProjectId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      setActionStatus(`Projekt „${activeProjectId}" gespeichert.`);
+    } catch (err) {
+      setActionStatus('Speichern fehlgeschlagen: ' + err.message, true);
+    }
+  }
+
+  async function initBackend() {
+    try {
+      const hw = await apiJson('/api/hardware');
+      const profile = hw.profile_name || '?';
+      const mode = hw.execution_mode || '?';
+      const enc = hw.selected_encoder || '?';
+      setBackendStatus(`Backend online · Profil: ${profile} · ${mode} · Encoder: ${enc}`);
+      setBackendControlsEnabled(true);
+      await refreshProjectList();
+    } catch (err) {
+      setBackendStatus('Offline-Modus (nur Browser) – kein Backend erreichbar.', true);
+      setBackendControlsEnabled(false);
+    }
+  }
+
+  el('btn-refresh-projects').addEventListener('click', refreshProjectList);
+  projectSelectEl.addEventListener('change', () => {
+    if (projectSelectEl.value) loadProjectById(projectSelectEl.value);
+  });
+  el('btn-create-project').addEventListener('click', createProjectFromFile);
+  el('btn-run-depth').addEventListener('click', runDepthJob);
+  el('btn-save-project').addEventListener('click', saveProjectToServer);
+
+  // ---------- Video-Export (Backend: /api/projects/{id}/export/*) ----------
+  let exportAbortController = null;
+
+  function setExportStatus(msg, isError) {
+    const s = el('export-status');
+    s.textContent = msg || '';
+    s.classList.toggle('error', !!isError);
+  }
+
+  // Encoder-Liste vom Backend holen; ohne Backend (Offline) bleiben Export-Kontrollen deaktiviert
+  async function setupExportEncoderOptions() {
+    const sel = el('export-encoder');
+    const btn = el('btn-export-video');
+    try {
+      const hw = await apiJson('/api/hardware');
+      const encoders = Array.isArray(hw.available_encoders) ? hw.available_encoders : [];
+      sel.innerHTML = '';
+      for (const enc of encoders) {
+        const opt = document.createElement('option');
+        opt.value = enc;
+        opt.textContent = enc;
+        if (hw.selected_encoder && enc === hw.selected_encoder) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.disabled = encoders.length === 0;
+      btn.disabled = false;
+    } catch (_) {
+      sel.innerHTML = '';
+      sel.disabled = true;
+      btn.disabled = true;
+    }
+  }
+
+  el('btn-cancel-export').addEventListener('click', () => {
+    if (exportAbortController) exportAbortController.abort();
+  });
+
+  el('btn-export-video').addEventListener('click', async () => {
+    if (isExporting) return;
+    if (!activeProjectId) {
+      setExportStatus('Kein aktives Projekt – bitte zuerst ein Projekt laden oder anlegen.', true);
+      return;
+    }
+
+    const fps = parseFloat(el('export-fps').value) || 25;
+    const parts = el('export-resolution').value.split('x');
+    const outW = Math.max(2, parseInt(parts[0], 10) || 1920);
+    const outH = Math.max(2, parseInt(parts[1], 10) || 1080);
+    const encoder = el('export-encoder').disabled ? null : el('export-encoder').value;
+    const crf = Math.min(30, Math.max(14, parseInt(el('export-quality').value, 10) || 20));
+
+    // Aktuellen Zustand sichern, um ihn nach dem Export exakt wiederherzustellen
+    const prevPixelRatio = renderer.getPixelRatio();
+    const prevProgress = state.progress;
+    const prevPlaying = state.playing;
+    const prevManualOverride = liveCam.manualOverride;
+    const prevGrainSize = mainMat.uniforms.uGrainSize.value;
+
+    const btnExport = el('btn-export-video');
+    const btnCancel = el('btn-cancel-export');
+    const progressEl = el('export-progress');
+    const dlLink = el('export-download');
+
+    isExporting = true;
+    updateSafeFrame(); // Safe-Frame während des Exports ausblenden
+    liveCam.manualOverride = false;
+    state.playing = false;
+    playBtn.textContent = 'Play';
+    renderer.setPixelRatio(1);
+    renderer.setSize(outW, outH, false);
+    camera.aspect = outW / outH;
+    camera.updateProjectionMatrix();
+    mainMat.uniforms.uGrainSize.value = Math.max(1.0, outH / 480.0);
+
+    exportAbortController = new AbortController();
+    const signal = exportAbortController.signal;
+    const pid = encodeURIComponent(activeProjectId);
+
+    btnExport.disabled = true;
+    btnCancel.disabled = false;
+    progressEl.value = 0;
+    dlLink.classList.add('hidden');
+    dlLink.removeAttribute('href');
+    setExportStatus('Export wird gestartet…');
+
+    let exportId = null;
+    try {
+      const start = await apiJson(`/api/projects/${pid}/export/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fps, width: outW, height: outH, encoder, crf_or_cq: crf }),
+        signal,
+      });
+      exportId = start.export_id;
+
+      const totalFrames = Math.max(2, Math.round(state.duration * fps));
+      for (let i = 0; i < totalFrames; i++) {
+        if (signal.aborted) throw new DOMException('Export abgebrochen', 'AbortError');
+        // Deterministische Clip-Zeit: Frame i entspricht exakt der Zeit i/fps
+        const progress = totalFrames > 1 ? i / (totalFrames - 1) : 0;
+        renderAtProgress(progress, i / fps);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('Frame konnte nicht als PNG erzeugt werden (Canvas leer?)');
+        await apiJson(`/api/projects/${pid}/export/${encodeURIComponent(exportId)}/frame/${i}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'image/png' },
+          body: blob,
+          signal,
+        });
+        progressEl.value = (i + 1) / totalFrames;
+        setExportStatus(`Frame ${i + 1} / ${totalFrames}`);
+      }
+
+      const fin = await apiJson(`/api/projects/${pid}/export/${encodeURIComponent(exportId)}/finish`, {
+        method: 'POST',
+        signal,
+      });
+      exportId = null; // finish hat das Arbeitsverzeichnis bereits wieder entfernt
+      let msg = `Fertig: ${fin.filename} · ${fin.encoder_used} · ${(fin.size_bytes / 1048576).toFixed(1)} MB`;
+      if (fin.fallback_triggered) msg += ' (Fallback-Encoder wurde genutzt)';
+      setExportStatus(msg);
+      dlLink.href = fin.download_url;
+      dlLink.download = fin.filename;
+      dlLink.classList.remove('hidden');
+    } catch (err) {
+      // Aufräumen: Server-Arbeitsverzeichnis löschen (ohne Signal, damit der Lösch-Request durchgeht)
+      if (exportId) {
+        try {
+          await fetch(`/api/projects/${pid}/export/${encodeURIComponent(exportId)}`, { method: 'DELETE' });
+        } catch (_) { /* Cleanup fehlgeschlagen – Backend räumt im finally selbst auf */ }
+      }
+      exportId = null;
+      const aborted = !!(err && err.name === 'AbortError');
+      setExportStatus(aborted ? 'Export abgebrochen.' : `Export fehlgeschlagen: ${err.message}`, !aborted);
+    } finally {
+      isExporting = false;
+      exportAbortController = null;
+      // Zustand wiederherstellen: Canvas-Größe, Pixel-Ratio, Kamera, Fortschritt
+      renderer.setPixelRatio(prevPixelRatio);
+      resize();
+      state.playing = prevPlaying;
+      playBtn.textContent = state.playing ? 'Pause' : 'Play';
+      liveCam.manualOverride = prevManualOverride;
+      mainMat.uniforms.uGrainSize.value = prevGrainSize;
+      btnCancel.disabled = true;
+      btnExport.disabled = false;
+      progressEl.value = 0;
+      renderAtProgress(prevProgress, prevProgress * state.duration);
+    }
+  });
+
+  setupExportEncoderOptions();
+
+  loadDemoAssets();
+  syncUiFromState();
+  resize();
+  initBackend();
+
+  let lastTs = performance.now();
+
+  // Deterministisches Rendern eines einzelnen Zeitpunkts – gemeinsame Basis für
+  // Live-Vorschau und Video-Export (identische Clip-Zeit => identische Frames).
+  function renderAtProgress(progress, clipTimeSec) {
+    const eased = easeInOutCubic(progress);
+    const ks = state.keyframes.start;
+    const ke = state.keyframes.end;
+
+    if (!liveCam.manualOverride) {
+      liveCam.pos.set(
+        ks.pos[0] + (ke.pos[0] - ks.pos[0]) * eased,
+        ks.pos[1] + (ke.pos[1] - ks.pos[1]) * eased,
+        ks.pos[2] + (ke.pos[2] - ks.pos[2]) * eased,
+      );
+      liveCam.target.set(
+        ks.target[0] + (ke.target[0] - ks.target[0]) * eased,
+        ks.target[1] + (ke.target[1] - ks.target[1]) * eased,
+        ks.target[2] + (ke.target[2] - ks.target[2]) * eased,
+      );
+      liveCam.fov = ks.fov + (ke.fov - ks.fov) * eased;
+    }
+
+    const driftX = state.effects.handheld && (state.playing || isExporting) ? Math.sin(clipTimeSec * 0.9) * 0.012 : 0;
+    const driftY = state.effects.handheld && (state.playing || isExporting) ? Math.cos(clipTimeSec * 0.65) * 0.008 : 0;
+    camera.position.set(liveCam.pos.x + driftX, liveCam.pos.y + driftY, liveCam.pos.z);
+    camera.lookAt(liveCam.target);
+    if (Math.abs(camera.fov - liveCam.fov) > 0.01) {
+      camera.fov = liveCam.fov;
+      camera.updateProjectionMatrix();
+    }
+
+    const isDoc = state.mode === 'document';
+    mainMat.uniforms.uIsParallax.value = isDoc ? 0.0 : 1.0;
+    mainMat.uniforms.uParallaxStrength.value = state.effects.parallaxStrength;
+    mainMat.uniforms.uEdgeGuard.value = state.effects.edgeGuard;
+    mainMat.uniforms.uDepthCurve.value = state.effects.depthCurve;
+    mainMat.uniforms.uHighlightEnabled.value = isDoc && state.effects.highlightEnabled ? 1.0 : 0.0;
+    mainMat.uniforms.uHighlightProgress.value = state.effects.highlightAlways ? 1.0 : eased;
+    mainMat.uniforms.uDimStrength.value = state.effects.dimStrength;
+    mainMat.uniforms.uDofAmount.value = state.effects.dofAmount;
+    mainMat.uniforms.uGrainAmount.value = state.effects.grainAmount;
+    mainMat.uniforms.uGrainSize.value = Math.max(1.0, canvas.height / 480.0);
+    mainMat.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
+    mainMat.uniforms.uTime.value = clipTimeSec;
+
+    // Cutout-Material jeden Frame mit denselben Werten synchronisieren,
+    // damit das schwebende Rechteck nicht wie ein heller Aufkleber wirkt.
+    cutoutMat.uniforms.uGrainAmount.value = state.effects.grainAmount;
+    cutoutMat.uniforms.uGrainSize.value = Math.max(1.0, canvas.height / 480.0);
+    cutoutMat.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
+    cutoutMat.uniforms.uTime.value = clipTimeSec;
+
+    const showCutout = isDoc && state.cutout.enabled;
+    if (cutoutMesh && shadowMesh) {
+      cutoutMesh.visible = showCutout;
+      shadowMesh.visible = showCutout;
+      if (showCutout) {
+        const lift = state.cutout.lift * eased;
+        const r = state.cutout;
+        // Gleiche Ableitung wie in rebuildCutoutMeshes(): deckungsgleich zu uUvMin/uUvMax
+        const [cMinX, cMinY, cMaxX, cMaxY] = rectToUvVec4(r);
+        const localX = ((cMinX + cMaxX) * 0.5 - 0.5) * planeW;
+        const localY = ((cMinY + cMaxY) * 0.5 - 0.5) * planeH;
+        cutoutMesh.position.set(localX, localY, 0.006 + lift);
+        shadowMesh.position.set(localX + lift * 0.16, localY - lift * 0.20, 0.004);
+        // Weicher/dezenter für das kleinere lift (0.055), max. Opacity 0.30
+        shadowMat.uniforms.uOpacity.value = Math.min(0.30, 0.06 + eased * 0.24);
+        cutoutMat.uniforms.uHighlightAlpha.value = eased;
+      }
+    }
+
+    timeReadout.textContent = `${(progress * state.duration).toFixed(1)} / ${state.duration.toFixed(1)} s`;
+    updateCutoutOverlay();
+    renderer.render(scene, camera);
+  }
+
+  function animate(ts) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.1, (ts - lastTs) / 1000);
+    lastTs = ts;
+
+    // Während des Exports rendert der Export-Loop selbst – Live-Loop nicht überschreiben
+    if (isExporting) return;
+
+    if (state.playing) {
+      state.progress += dt / state.duration;
+      if (state.progress >= 1.0) {
+        if (state.loop) {
+          state.progress %= 1.0;
+        } else {
+          state.progress = 1.0;
+          state.playing = false;
+          playBtn.textContent = 'Play';
+        }
+      }
+      scrub.value = state.progress.toFixed(3);
+    }
+
+    renderAtProgress(state.progress, state.progress * state.duration);
+  }
+  requestAnimationFrame(animate);
+}
+
+boot();

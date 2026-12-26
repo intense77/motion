@@ -1,0 +1,776 @@
+"""FastAPI-Backend für docu-motion.
+
+Endpunkte:
+  GET  /api/hardware                          -> aufgelöstes Hardware-Profil
+  GET  /api/projects                            -> Projektliste
+  POST /api/projects                              -> Bild-Upload, legt Projekt an
+  GET  /api/projects/{project_id}                 -> project.json lesen
+  PUT  /api/projects/{project_id}                 -> project.json aktualisieren
+  GET  /api/projects/{project_id}/files/{filename} -> Projektdatei ausliefern
+  POST /api/projects/{project_id}/depth             -> Tiefen-Schätzung (Worker-Subprozess)
+  POST /api/projects/{project_id}/export-selftest   -> Encoder-Kurztest (encode_frame_dir)
+  POST /api/projects/{project_id}/export/start       -> Export-Lauf eröffnen
+  POST /api/projects/{project_id}/export/{export_id}/frame/{index} -> PNG-Frame-Upload
+  POST /api/projects/{project_id}/export/{export_id}/finish          -> Frames -> Video
+  DELETE /api/projects/{project_id}/export/{export_id}                -> Export verwerfen
+  GET  /api/exports/{filename}                    -> Export-Video als Download
+
+Danach wird ``web/`` als statisches Frontend unter ``/`` gemountet.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import sys
+import uuid
+from dataclasses import asdict
+from io import BytesIO
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
+
+from app.hardware import REPO_ROOT, ResolvedProfile, resolve_profile
+from app.render_export import encode_frame_dir
+
+# 1) MIME-Typ für .js setzen, BEVOR StaticFiles gemountet wird.
+mimetypes.add_type("text/javascript", ".js")
+
+# Nur diese ID-Zeichen sind erlaubt -> blockiert Path-Traversal per Konstruktion.
+_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+_FILENAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+# Export-IDs stammen aus secrets.token_hex(12) -> nur Hex, 16..32 Zeichen.
+_EXPORT_ID_RE = re.compile(r"^[a-f0-9]{16,32}$")
+# Nur fertige Export-Videos (.mp4/.mov), kein Pfad/Traversal zulässig.
+_EXPORT_FILE_RE = re.compile(r"^[a-zA-Z0-9._-]+\.(mp4|mov)$")
+
+# PIL-Format -> Dateiendung für das unveränderte Original.
+_EXT_BY_FORMAT = {
+    "PNG": "png",
+    "JPEG": "jpg",
+    "WEBP": "webp",
+    "BMP": "bmp",
+    "GIF": "gif",
+    "TIFF": "tiff",
+}
+
+# Default-Werte passend zum State in web/app.js.
+_DEFAULT_CUTOUT: dict[str, Any] = {
+    "enabled": True,
+    "x": 0.62,
+    "y": 0.58,
+    "w": 0.30,
+    "h": 0.30,
+    "lift": 0.09,
+}
+_DEFAULT_EFFECTS: dict[str, Any] = {
+    "highlightEnabled": True,
+    "parallaxStrength": 0.11,
+    "edgeGuard": 0.05,
+    "dofAmount": 0.014,
+    "dimStrength": 0.46,
+    "grainAmount": 0.018,
+    "vignetteAmount": 0.26,
+    "handheld": True,
+}
+_DEFAULT_KEYFRAMES: dict[str, Any] = {
+    "start": {"pos": [-0.28, -0.34, 2.35], "target": [0.0, 0.0, 0.0], "fov": 34},
+    "end": {"pos": [0.34, -0.22, 1.38], "target": [0.36, -0.22, 0.06], "fov": 32},
+}
+
+
+# ---------------------------------------------------------------------------
+# App-Start: Profil auflösen und projects_dir relativ zum Repo anlegen
+# ---------------------------------------------------------------------------
+PROFILE: ResolvedProfile = resolve_profile()
+
+
+def _resolve_projects_dir(profile: ResolvedProfile) -> Path:
+    """projects_dir aus dem Profil relativ zum Repo-Arbeitsverzeichnis auflösen."""
+    raw = Path(profile.projects_dir)
+    projects_dir = raw if raw.is_absolute() else (REPO_ROOT / raw)
+    projects_dir = projects_dir.resolve()
+    projects_dir.mkdir(parents=True, exist_ok=True)
+    return projects_dir
+
+
+PROJECTS_DIR: Path = _resolve_projects_dir(PROFILE)
+
+# Zielordner für fertige Export-Videos (relativ zum Repo, offline).
+EXPORTS_DIR: Path = REPO_ROOT / "exports"
+EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Geräte-Locks: pro Gerät ein asyncio.Lock. Im Museum-Profil (execution_mode
+# == "subprocess") bzw. wenn profile.single_gpu_job_lock gesetzt ist, wird
+# stattdessen EIN globales Lock verwendet (eine GPU-Job-Sperre insgesamt).
+# ---------------------------------------------------------------------------
+_GLOBAL_DEVICE_LOCK = asyncio.Lock()
+_DEVICE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _use_global_lock() -> bool:
+    """True, wenn alle GPU-Jobs serialisiert werden müssen."""
+    return PROFILE.execution_mode == "subprocess" or PROFILE.single_gpu_job_lock
+
+
+def _device_lock(device: str) -> asyncio.Lock:
+    """Lock für das genannte Gerät (global oder pro Gerät)."""
+    if _use_global_lock():
+        return _GLOBAL_DEVICE_LOCK
+    lock = _DEVICE_LOCKS.get(device)
+    if lock is None:
+        lock = _DEVICE_LOCKS[device] = asyncio.Lock()
+    return lock
+
+
+# ---------------------------------------------------------------------------
+# Hilfsfunktionen
+# ---------------------------------------------------------------------------
+def _validate_project_id(project_id: str) -> str:
+    """ID strikt prüfen: nur [a-zA-Z0-9_-], keine Pfade, kein Traversal."""
+    if not _ID_RE.match(project_id):
+        raise HTTPException(status_code=400, detail="Ungültige Projekt-ID.")
+    project_dir = (PROJECTS_DIR / project_id).resolve()
+    # Doppelte Absicherung: aufgelöster Pfad muss innerhalb von PROJECTS_DIR liegen.
+    if project_dir.parent != PROJECTS_DIR:
+        raise HTTPException(status_code=400, detail="Ungültiger Projekt-Pfad.")
+    return project_id
+
+
+def _project_dir(project_id: str) -> Path:
+    _validate_project_id(project_id)
+    project_dir = PROJECTS_DIR / project_id
+    if not project_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Projekt nicht gefunden.")
+    return project_dir
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    """Atomar schreiben: temporäre Datei im Zielordner, dann rename."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_project_json(project_dir: Path) -> dict[str, Any]:
+    meta_path = project_dir / "project.json"
+    if not meta_path.is_file():
+        raise HTTPException(status_code=404, detail="project.json fehlt.")
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=f"project.json unlesbar: {exc}") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=500, detail="project.json ist kein Objekt.")
+    return data
+
+
+def _fit_longest_edge(img: Image.Image, max_px: int) -> Image.Image:
+    """Längste Kante auf max_px begrenzen (nur verkleinern), RGB-Konvertierung."""
+    img = img.convert("RGB")
+    w, h = img.size
+    longest = max(w, h)
+    if longest > max_px:
+        scale = max_px / float(longest)
+        new_size = (max(1, round(w * scale)), max(1, round(h * scale)))
+        img = img.resize(new_size, Image.Resampling.LANCZOS)
+    return img
+
+
+def _sanitize_asset_name(value: Any) -> str:
+    """Assets-Wert validieren: nur relativer Dateiname, kein Pfad/Traversal."""
+    if value is None:
+        return "null"
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(status_code=400, detail="Assets-Werte müssen Dateinamen sein.")
+    name = value.strip()
+    if (
+        "/" in name
+        or "\\" in name
+        or name.startswith(".")
+        or ".." in name
+        or os.path.isabs(name)
+    ):
+        raise HTTPException(status_code=400, detail=f"Ungültiger Asset-Name: {name!r}")
+    return name
+
+
+def _new_project_id() -> str:
+    """Sichere, kollisionsarme ID: Zeitstempel + Zufall, nur [a-zA-Z0-9_-]."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    return f"{stamp}-{uuid.uuid4().hex[:8]}"
+
+
+def _deep_merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
+    """Flache Verschmelzung mit einem Level Deep-Merge für verschachtelte Dicts."""
+    result = dict(base)
+    for key, value in update.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+# ---------------------------------------------------------------------------
+# FastAPI-App
+# ---------------------------------------------------------------------------
+app = FastAPI(title="docu-motion", version="0.1.0")
+
+
+@app.get("/api/hardware")
+def get_hardware() -> dict[str, Any]:
+    """Aufgelöstes Hardware-Profil als JSON."""
+    return asdict(PROFILE)
+
+
+@app.get("/api/projects")
+def list_projects() -> list[dict[str, Any]]:
+    """Alle Unterordner von projects_dir mit project.json auflisten."""
+    projects: list[dict[str, Any]] = []
+    if not PROJECTS_DIR.is_dir():
+        return projects
+    for child in sorted(PROJECTS_DIR.iterdir()):
+        if not child.is_dir():
+            continue
+        meta = child / "project.json"
+        if not meta.is_file():
+            continue
+        data = _read_project_json(child)
+        projects.append(
+            {
+                "id": child.name,
+                "mode": data.get("mode", ""),
+                "assets": data.get("assets", {}),
+                "duration": data.get("duration", 0.0),
+            }
+        )
+    return projects
+
+
+@app.post("/api/projects")
+async def create_project(
+    file: UploadFile = File(...),
+    mode: str = Form("document"),
+    name: str = Form(""),
+) -> dict[str, Any]:
+    """Bild-Upload annehmen, Projektordner mit Original/Work/Stage anlegen."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Keine Datei übermittelt.")
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Leere Datei.")
+
+    # Bildformat prüfen; Unbekanntes verwerfen wir früh (400).
+    try:
+        probe = Image.open(BytesIO(raw))
+        probe.verify()
+        fmt = (probe.format or "").upper()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Kein gültiges Bild: {exc}") from exc
+
+    if not fmt:
+        raise HTTPException(status_code=400, detail="Unbekanntes Bildformat.")
+    ext = _EXT_BY_FORMAT.get(fmt)
+    if ext is None:
+        # Unbekanntes Format: Endung aus dem Upload-Namen ableiten (gesäubert).
+        candidate = Path(file.filename).suffix.lstrip(".").lower()
+        ext = candidate if re.match(r"^[a-z0-9]{1,5}$", candidate) else "img"
+
+    project_id = _new_project_id()
+    project_dir = PROJECTS_DIR / project_id
+    project_dir.mkdir(parents=True, exist_ok=False)
+
+    try:
+        # Originaldatei unverändert speichern.
+        original_name = f"original.{ext}"
+        (project_dir / original_name).write_bytes(raw)
+
+        # EXIF-Orientierung korrigieren, dann Work-/Stage-Varianten erzeugen.
+        img = Image.open(BytesIO(raw))
+        img = ImageOps.exif_transpose(img)
+
+        work = _fit_longest_edge(img, PROFILE.max_work_px)
+        work.save(project_dir / "work.png", format="PNG")
+
+        stage = _fit_longest_edge(img, PROFILE.max_stage_px)
+        stage.save(project_dir / "stage.png", format="PNG")
+
+        meta: dict[str, Any] = {
+            "schema_version": 1,
+            "id": project_id,
+            "name": name.strip(),
+            "mode": mode.strip() or "document",
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "fps": 25,
+            "duration": 6.0,
+            "resolution": [1920, 1080],
+            "assets": {
+                "original": original_name,
+                "work": "work.png",
+                "stage": "stage.png",
+                "depth": None,
+            },
+            "cutout": dict(_DEFAULT_CUTOUT),
+            "effects": dict(_DEFAULT_EFFECTS),
+            "keyframes": json.loads(json.dumps(_DEFAULT_KEYFRAMES)),
+        }
+        _atomic_write_json(project_dir / "project.json", meta)
+    except Exception:
+        # Bei Fehlern den unvollständigen Projektordner wieder entfernen.
+        shutil.rmtree(project_dir, ignore_errors=True)
+        raise
+
+    return {"id": project_id, "project": meta}
+
+
+@app.get("/api/projects/{project_id}")
+def get_project(project_id: str) -> dict[str, Any]:
+    """project.json eines Projekts lesen."""
+    project_dir = _project_dir(project_id)
+    return _read_project_json(project_dir)
+
+
+@app.put("/api/projects/{project_id}")
+def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """project.json aktualisieren (nur validierte IDs, keine absoluten Asset-Pfade)."""
+    project_dir = _project_dir(project_id)
+    current = _read_project_json(project_dir)
+
+    if not isinstance(payload, dict) or not payload:
+        raise HTTPException(status_code=400, detail="Leerer oder ungültiger Payload.")
+
+    # Assets validieren: nur relative Dateinamen erlauben.
+    if "assets" in payload:
+        assets = payload["assets"]
+        if not isinstance(assets, dict):
+            raise HTTPException(status_code=400, detail="'assets' muss ein Objekt sein.")
+        clean_assets: dict[str, Any] = {}
+        for key, value in assets.items():
+            clean_assets[str(key)] = _sanitize_asset_name(value)
+        payload = {k: v for k, v in payload.items() if k != "assets"}
+        payload["assets"] = clean_assets
+
+    # ID darf nicht überschrieben werden.
+    payload.pop("id", None)
+
+    updated = _deep_merge(current, payload)
+    _atomic_write_json(project_dir / "project.json", updated)
+    return updated
+
+
+@app.get("/api/projects/{project_id}/files/{filename}")
+def get_project_file(project_id: str, filename: str) -> FileResponse:
+    """Projektdatei ausliefern – strikt auf den Projektordner begrenzt."""
+    project_dir = _project_dir(project_id)
+
+    if not _FILENAME_RE.match(filename) or ".." in filename:
+        raise HTTPException(status_code=400, detail="Ungültiger Dateiname.")
+
+    file_path = (project_dir / filename).resolve()
+    # Doppelte Absicherung: aufgelöster Pfad muss innerhalb des Projektordners liegen.
+    if file_path.parent != project_dir.resolve() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Datei nicht gefunden.")
+
+    media_type, _ = mimetypes.guess_type(file_path.name)
+    return FileResponse(file_path, media_type=media_type or "application/octet-stream")
+
+
+@app.post("/api/projects/{project_id}/depth")
+async def project_depth(
+    project_id: str,
+    backend: str = "auto",
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """Tiefen-Schätzung per Subprozess-Worker (app.workers.depth_worker).
+
+    ``backend`` wahlweise als Query-Parameter oder im JSON-Body
+    (``{"backend": "auto"|"dummy"|"da3"}``). Der Job läuft unter einem
+    Geräte-Lock (im Museum-Profil bzw. bei ``single_gpu_job_lock`` global).
+    Danach wird ``assets.depth = "depth_16bit.png"`` in project.json gesetzt.
+    """
+    project_dir = _project_dir(project_id)
+    input_path = project_dir / "work.png"
+    if not input_path.is_file():
+        raise HTTPException(status_code=404, detail="work.png fehlt – kein Arbeitsbild im Projekt.")
+
+    if payload is None:
+        payload = {}
+    backend = str(payload.get("backend") or backend or "auto").lower().strip()
+    if backend not in ("auto", "dummy", "da3"):
+        raise HTTPException(status_code=400, detail="backend muss auto, dummy oder da3 sein.")
+    device = str(payload.get("device") or PROFILE.interactive_device)
+
+    output_path = project_dir / "depth_16bit.png"
+    cmd = [
+        sys.executable, "-m", "app.workers.depth_worker",
+        "--input", str(input_path),
+        "--output", str(output_path),
+        "--backend", backend,
+        "--device", device,
+    ]
+
+    async with _device_lock(device):
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(REPO_ROOT),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+
+    if proc.returncode != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
+        raise HTTPException(
+            status_code=500,
+            detail=f"depth_worker endete mit Code {proc.returncode}: {detail}",
+        )
+
+    # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
+    result: dict[str, Any] = {}
+    for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                result = parsed
+                break
+
+    # project.json aktualisieren: assets.depth = "depth_16bit.png" (atomar).
+    meta = _read_project_json(project_dir)
+    assets = meta.get("assets")
+    if not isinstance(assets, dict):
+        assets = {}
+    assets["depth"] = "depth_16bit.png"
+    meta["assets"] = assets
+    _atomic_write_json(project_dir / "project.json", meta)
+
+    result["depth_asset"] = "depth_16bit.png"
+    return result
+
+
+@app.post("/api/projects/{project_id}/export-selftest")
+async def project_export_selftest(project_id: str) -> dict[str, Any]:
+    """Aktiven Video-Encoder kurz testen (5 synthetische Frames -> mp4).
+
+    Nutzt ``app.render_export.encode_frame_dir``; die temporären Dateien
+    werden nach Abschluss wieder gelöscht.
+    """
+    project_dir = _project_dir(project_id)
+    meta = _read_project_json(project_dir)
+    try:
+        fps = int(meta.get("fps") or 25)
+    except (TypeError, ValueError):
+        fps = 25
+
+    tmp_dir = project_dir / "_selftest_tmp"
+    frames_dir = tmp_dir / "frames"
+    output_path = tmp_dir / "selftest.mp4"
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    frames_dir.mkdir(parents=True)
+
+    try:
+        # Kleine synthetische Frames (bewegender Balken) als PNG ablegen.
+        for i in range(5):
+            img = Image.new("RGB", (320, 180), (24, 24, 24))
+            draw = ImageDraw.Draw(img)
+            x = 20 + i * 56
+            draw.rectangle([x, 60, x + 40, 120], fill=(220, 180, 40))
+            img.save(frames_dir / f"frame_{i:04d}.png")
+
+        try:
+            result = encode_frame_dir(frames_dir, output_path, fps=fps)
+        except (RuntimeError, FileNotFoundError, OSError) as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Export-Selftest fehlgeschlagen: {exc}",
+            ) from exc
+
+        size = output_path.stat().st_size if output_path.is_file() else 0
+        result["output_size_bytes"] = size
+        result["cleaned_up"] = True
+        return result
+    finally:
+        # Temporäre Dateien nach Abschluss immer entfernen.
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Video-Export: PNG-Frames hochladen -> ffmpeg (NVENC->libx264) -> EXPORTS_DIR
+# ---------------------------------------------------------------------------
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_MAX_FRAME_BYTES = 32 * 1024 * 1024  # 32 MB pro Frame
+
+
+def _validate_export_id(export_id: str) -> str:
+    """Export-ID strikt prüfen: nur Hex [a-f0-9], 16..32 Zeichen."""
+    if not _EXPORT_ID_RE.match(export_id):
+        raise HTTPException(status_code=400, detail="Ungültige Export-ID.")
+    return export_id
+
+
+def _require_export_dir(project_id: str, export_id: str) -> Path:
+    """Export-Arbeitsordner validieren und zurückgeben (404, falls fehlt).
+
+    Projekt-ID und Export-ID werden strikt geprüft; die aufgelöste Pfadprüfung
+    gegen Path-Traversal sitzt zusätzlich in ``_validate_project_id`` bzw.
+    hier implizit über ``export_dir.parent``.
+    """
+    project_dir = _project_dir(project_id)
+    _validate_export_id(export_id)
+    export_dir = (project_dir / f"_export_{export_id}").resolve()
+    # Doppelte Absicherung: aufgelöster Pfad muss direkt im Projektordner liegen.
+    if export_dir.parent != project_dir.resolve():
+        raise HTTPException(status_code=400, detail="Ungültiger Export-Pfad.")
+    if not export_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Export nicht gefunden.")
+    return export_dir
+
+
+def _checked_int(value: Any, name: str, lo: int, hi: int, even: bool = False) -> int:
+    """Body-Zahl prüfen: ganzzahlig, Bereichs- und ggf. Grad-Check."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise HTTPException(status_code=400, detail=f"{name} muss eine Zahl sein.")
+    num = float(value)
+    if num != int(num):
+        raise HTTPException(status_code=400, detail=f"{name} muss ganzzahlig sein.")
+    num = int(num)
+    if not (lo <= num <= hi) or (even and num % 2 != 0):
+        kind = "gerade Zahl" if even else "Zahl"
+        raise HTTPException(
+            status_code=400,
+            detail=f"{name} muss eine {kind} zwischen {lo} und {hi} sein.",
+        )
+    return num
+
+
+@app.post("/api/projects/{project_id}/export/start")
+async def export_start(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """Export-Lauf eröffnen: Frame-Ordner + meta.json anlegen.
+
+    Body: ``{fps: float = 25, width: int = 1920, height: int = 1080,
+    encoder: str | None = None, crf_or_cq: int = 20}`` mit Limits
+    ``fps`` 1..60, ``width``/``height`` gerade 256..3840.
+    """
+    project_dir = _project_dir(project_id)
+    body = payload if isinstance(payload, dict) else {}
+
+    # --- Limits prüfen --------------------------------------------------
+    try:
+        fps = float(body.get("fps", 25))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="fps muss eine Zahl sein (1..60).")
+    if not (1.0 <= fps <= 60.0):
+        raise HTTPException(status_code=400, detail="fps muss zwischen 1 und 60 liegen.")
+
+    width = _checked_int(body.get("width", 1920), "width", 256, 3840, even=True)
+    height = _checked_int(body.get("height", 1080), "height", 256, 3840, even=True)
+
+    crf_or_cq = body.get("crf_or_cq", 20)
+    if isinstance(crf_or_cq, bool) or not isinstance(crf_or_cq, int):
+        raise HTTPException(status_code=400, detail="crf_or_cq muss eine ganze Zahl sein.")
+
+    # --- Encoder nur aus den im Profil verfügbaren Werten -------------------
+    available = list(PROFILE.available_encoders or [])
+    encoder_req = body.get("encoder")
+    if encoder_req is not None:
+        encoder_req = str(encoder_req).strip()
+        if encoder_req not in available:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Encoder '{encoder_req}' nicht erlaubt. "
+                    f"Verfügbar: {', '.join(available) or 'keine'}."
+                ),
+            )
+    else:
+        encoder_req = PROFILE.selected_encoder
+        if not available or encoder_req not in available:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Kein verfügbarer Encoder (Profil-Default '{encoder_req}'). "
+                    f"Verfügbar: {', '.join(available) or 'keine'}."
+                ),
+            )
+
+    ext = ".mov" if encoder_req == "prores_ks" else ".mp4"
+
+    # --- Arbeitsordner + meta.json anlegen ---------------------------------
+    export_id = secrets.token_hex(12)
+    export_dir = project_dir / f"_export_{export_id}"
+    shutil.rmtree(export_dir, ignore_errors=True)  # idempotent
+    frames_dir = export_dir / "frames"
+    frames_dir.mkdir(parents=True)
+
+    meta: dict[str, Any] = {
+        "schema_version": 1,
+        "project_id": project_id,
+        "export_id": export_id,
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "fps": fps,
+        "width": width,
+        "height": height,
+        "encoder_requested": encoder_req,
+        "crf_or_cq": crf_or_cq,
+        "extension": ext,
+    }
+    _atomic_write_json(export_dir / "meta.json", meta)
+
+    return {"export_id": export_id, "encoder_requested": encoder_req, "extension": ext}
+
+
+@app.post("/api/projects/{project_id}/export/{export_id}/frame/{index}")
+async def export_frame(
+    project_id: str,
+    export_id: str,
+    index: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Rohes PNG-Bytes als Frame entgegennehmen und ablegen.
+
+    Prüft PNG-Magic-Header, max. 32 MB und ``index`` in 0..10000.
+    """
+    export_dir = _require_export_dir(project_id, export_id)
+    if index < 0 or index > 10000:
+        raise HTTPException(status_code=400, detail="index muss 0..10000 sein.")
+
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Leerer Frame-Body.")
+    if len(raw) > _MAX_FRAME_BYTES:
+        raise HTTPException(status_code=413, detail="Frame größer als 32 MB.")
+    if not raw.startswith(_PNG_MAGIC):
+        raise HTTPException(status_code=400, detail="Body ist kein PNG (Magic-Header fehlt).")
+
+    frames_dir = export_dir / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    (frames_dir / f"frame_{index:06d}.png").write_bytes(raw)
+    return {"index": index, "bytes": len(raw)}
+
+
+@app.post("/api/projects/{project_id}/export/{export_id}/finish")
+async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
+    """Alle Frames zu einem Video encodieren (NVENC -> libx264-Fallback).
+
+    Ruft ``encode_frame_dir`` über ``asyncio.to_thread`` auf und löscht den
+    Arbeitsordner ``_export_<export_id>/`` im ``finally``-Block immer.
+    """
+    export_dir = _require_export_dir(project_id, export_id)
+
+    meta_path = export_dir / "meta.json"
+    if not meta_path.is_file():
+        raise HTTPException(status_code=404, detail="meta.json fehlt – Export nicht gestartet.")
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=f"meta.json unlesbar: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise HTTPException(status_code=500, detail="meta.json ist kein Objekt.")
+
+    frames_dir = export_dir / "frames"
+    frame_count = (
+        len([p for p in frames_dir.iterdir() if p.is_file()]) if frames_dir.is_dir() else 0
+    )
+    if frame_count < 1:
+        raise HTTPException(status_code=400, detail="Keine Frames übermittelt.")
+
+    # Werte aus meta.json defensiv nachziehen (vom eigenen Start-Endpunkt geschrieben).
+    try:
+        fps = int(float(meta.get("fps") or 25))
+    except (TypeError, ValueError):
+        fps = 25
+    try:
+        crf_or_cq = int(meta.get("crf_or_cq", 20))
+    except (TypeError, ValueError):
+        crf_or_cq = 20
+    encoder = meta.get("encoder_requested")
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    ext = ".mov" if encoder == "prores_ks" else ".mp4"
+    output_path = EXPORTS_DIR / f"{project_id}_{timestamp}_{export_id[:6]}{ext}"
+
+    try:
+        # encode_frame_dir ist blockierend (ffmpeg-Subprozess) -> Thread abseits
+        # des Event-Loops. Enthält den NVENC->libx264-Fallback bereits selbst.
+        result = await asyncio.to_thread(
+            encode_frame_dir,
+            frames_dir,
+            output_path,
+            fps=fps,
+            encoder=encoder,
+            crf_or_cq=crf_or_cq,
+        )
+        out_file = Path(result["output_path"])
+        size_bytes = out_file.stat().st_size if out_file.is_file() else 0
+        return {
+            "filename": out_file.name,
+            "download_url": f"/api/exports/{out_file.name}",
+            "encoder_used": result["encoder_used"],
+            "fallback_triggered": result["fallback_triggered"],
+            "frames": result["frames"],
+            "size_bytes": size_bytes,
+        }
+    except (RuntimeError, FileNotFoundError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=f"Export fehlgeschlagen: {exc}") from exc
+    finally:
+        # Arbeitsordner nach Abschluss (Erfolg oder Fehler) immer entfernen.
+        shutil.rmtree(export_dir, ignore_errors=True)
+
+
+@app.delete("/api/projects/{project_id}/export/{export_id}")
+async def export_delete(project_id: str, export_id: str) -> dict[str, Any]:
+    """Export-Arbeitsordner verwerfen (Abbruch/Fehler) – idempotent."""
+    project_dir = _project_dir(project_id)
+    _validate_export_id(export_id)
+    export_dir = (project_dir / f"_export_{export_id}").resolve()
+    # Doppelte Absicherung: nur löschen, wenn der Pfad im Projektordner liegt.
+    if export_dir.parent == project_dir.resolve():
+        shutil.rmtree(export_dir, ignore_errors=True)
+    return {"export_id": export_id, "deleted": True}
+
+
+@app.get("/api/exports/{filename}")
+def get_export_file(filename: str) -> FileResponse:
+    """Fertiges Export-Video als Download ausliefern (nur .mp4/.mov)."""
+    if not _EXPORT_FILE_RE.match(filename) or ".." in filename:
+        raise HTTPException(status_code=400, detail="Ungültiger Dateiname.")
+    file_path = (EXPORTS_DIR / filename).resolve()
+    # Doppelte Absicherung: aufgelöster Pfad muss innerhalb von EXPORTS_DIR liegen.
+    if file_path.parent != EXPORTS_DIR.resolve() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Export nicht gefunden.")
+    media_type = "video/quicktime" if file_path.suffix.lower() == ".mov" else "video/mp4"
+    return FileResponse(file_path, media_type=media_type, filename=file_path.name)
+
+
+# ---------------------------------------------------------------------------
+# Statisches Frontend: web/ unter "/" mounten – NACH allen /api-Routen.
+# ---------------------------------------------------------------------------
+_WEB_DIR = REPO_ROOT / "web"
+if _WEB_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(_WEB_DIR), html=True), name="web")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=8092)

@@ -1,0 +1,8 @@
+.venv/
+.env
+models/
+third_party/
+projects/
+exports/
+__pycache__/
+*.pyc
