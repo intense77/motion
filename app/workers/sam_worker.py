@@ -1,0 +1,446 @@
+"""SAM-2.1-Segmentierungs-Worker für docu-motion.
+
+Ausführbar sowohl als importierbares Modul (``run_sam_job(...)``) als auch
+als eigenständiger Subprozess:
+
+    .venv/bin/python -m app.workers.sam_worker \
+        --input <bild> --output <maske_8bit.png> \
+        [--points '[[x, y, 1], ...]'] [--box 'x1,y1,x2,y2'] \
+        [--model-path <ckpt>] [--config <hydra-config>] [--device cuda:0|cpu] \
+        [--multimask] [--candidates-dir <ordner>] [--feather <px>]
+
+Ausgabe-Konvention (passend zu ``web/app.js`` und LaMa-Inpainting):
+8-Bit-Einzelkanal-PNG, ``0`` = Hintergrund, ``255`` = Motiv. Standard ist
+eine harte binäre Maske; ``--feather > 0`` erzeugt eine optionale
+Gaussian-Alpha-Blende am Rand.
+
+Keine externen Downloads: Fehlt ``sam2``/``torch`` oder der Checkpoint,
+bricht der Worker mit Exit-Code 2 (``EXIT_BACKEND_MISSING``) ab. ``stdout``
+bleibt strikt der einzelnen JSON-Zeile vorbehalten.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import math
+import os
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+# Exit-Codes (konsistent zu app/workers/depth_worker.py)
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_BACKEND_MISSING = 2
+
+# Präferenzreihenfolge bei automatischer Modellsuche in models/sam2.1/
+_MODEL_PREFERENCE = ("base_plus", "large", "small", "tiny")
+
+# Checkpoint-Variante -> Hydra-Config-Name (relativ zum Config-Verzeichnis des
+# sam2-Pakets). ``sam2/__init__.py`` registriert per ``initialize_config_module``
+# das Config-Modul "sam2", daher löst ``compose(config_name=...)`` diese
+# Pfadangaben direkt auf (verifiziert).
+_CONFIG_BY_VARIANT = {
+    "tiny": "configs/sam2.1/sam2.1_hiera_t.yaml",
+    "small": "configs/sam2.1/sam2.1_hiera_s.yaml",
+    "base_plus": "configs/sam2.1/sam2.1_hiera_b+.yaml",
+    "b+": "configs/sam2.1/sam2.1_hiera_b+.yaml",
+    "large": "configs/sam2.1/sam2.1_hiera_l.yaml",
+}
+
+
+def _log(msg: str) -> None:
+    """Kurze Statusmeldung auf stderr (stdout bleibt für JSON reserviert)."""
+    print(msg, file=sys.stderr)
+
+
+def _variant_from_name(name: str) -> Optional[str]:
+    """Variante (tiny/small/base_plus/b+/large) aus einem Dateinamen ableiten."""
+    low = name.lower()
+    for variant in ("base_plus", "b+", "large", "small", "tiny"):
+        if variant in low:
+            return variant
+    return None
+
+
+def _find_sam_model(models_dir: Path) -> Optional[Path]:
+    """Lokales SAM-2.1-Checkpoint unter ``models/sam2.1/`` suchen (offline).
+
+    Präferenzreihenfolge: ``base_plus`` -> ``large`` -> ``small`` -> ``tiny``.
+    """
+    if not models_dir.is_dir():
+        return None
+    found: dict[str, list[Path]] = {v: [] for v in _MODEL_PREFERENCE}
+    for path in sorted(models_dir.glob("**/*")):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in (".pt", ".pth", ".ckpt"):
+            continue
+        variant = _variant_from_name(path.name)
+        if variant in found:
+            found[variant].append(path)
+    for variant in _MODEL_PREFERENCE:
+        if found[variant]:
+            return found[variant][0]
+    return None
+
+
+def _parse_points(raw: str) -> tuple[list[list[float]], list[int]]:
+    """``--points`` parsen: JSON-String ``[[x, y, label], ...]``.
+
+    ``label``: 1 = positiv (Motiv), 0 = negativ (Hintergrund). Koordinaten
+    werden hier noch NICHT geclippt (dafür werden die Bildmaße gebraucht).
+    """
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"--points ist kein gültiges JSON: {exc}") from exc
+    if not isinstance(data, list) or not data:
+        raise ValueError("--points erwartet eine nicht-leere Liste [[x, y, label], ...].")
+    coords: list[list[float]] = []
+    labels: list[int] = []
+    for item in data:
+        if not isinstance(item, (list, tuple)) or len(item) != 3:
+            raise ValueError(f"--points: ungültiger Eintrag {item!r} (erwartet [x, y, label]).")
+        try:
+            coords.append([float(item[0]), float(item[1])])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"--points: Koordinaten müssen numerisch sein: {item!r}") from exc
+        try:
+            label = int(item[2])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"--points: label muss ganzzahlig sein (0/1): {item!r}") from exc
+        if label not in (0, 1):
+            raise ValueError(f"--points: label muss 0 (negativ) oder 1 (positiv) sein, nicht {item[2]!r}.")
+        labels.append(label)
+    return coords, labels
+
+
+def _parse_box(raw: str) -> list[float]:
+    """``--box`` parsen: JSON ``[x1, y1, x2, y2]`` oder kommagetrennt."""
+    box: Optional[list[float]] = None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, (list, tuple)) and len(data) == 4:
+            box = [float(v) for v in data]
+    except (json.JSONDecodeError, TypeError, ValueError):
+        box = None
+    if box is None:
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        if len(parts) != 4:
+            raise ValueError("--box erwartet [x1, y1, x2, y2] (als JSON oder kommagetrennt).")
+        try:
+            box = [float(p) for p in parts]
+        except ValueError as exc:
+            raise ValueError(f"--box: Koordinaten müssen numerisch sein: {raw!r}") from exc
+    if not all(math.isfinite(v) for v in box):
+        raise ValueError(f"--box: Koordinaten müssen endlich sein: {raw!r}")
+    return box
+
+
+def _clip_box(box: list[float], width: int, height: int) -> list[float]:
+    """Box auf [0, width-1] / [0, height-1] clippen und x1<x2 / y1<y2 prüfen."""
+    x1, y1, x2, y2 = box
+    x1 = min(max(x1, 0.0), float(width - 1))
+    x2 = min(max(x2, 0.0), float(width - 1))
+    y1 = min(max(y1, 0.0), float(height - 1))
+    y2 = min(max(y2, 0.0), float(height - 1))
+    if not (x1 < x2 and y1 < y2):
+        raise ValueError(
+            f"--box ungültig: nach dem Clipping gilt nicht x1<x2 und y1<y2 "
+            f"(x1={x1}, y1={y1}, x2={x2}, y2={y2}; Bild {width}x{height})."
+        )
+    return [x1, y1, x2, y2]
+
+
+def run_sam_job(
+    input_path: str | Path,
+    output_path: str | Path,
+    model_path: Optional[str | Path] = None,
+    config: Optional[str] = None,
+    device: Optional[str] = None,
+    points: Optional[str] = None,
+    box: Optional[str] = None,
+    multimask: bool = False,
+    candidates_dir: Optional[str | Path] = None,
+    feather: int = 0,
+) -> dict[str, Any]:
+    """SAM-2.1-Segmentierung ausführen. Gibt ein Ergebnis-Dictionary zurück.
+
+    Druckt zusätzlich genau eine JSON-Zeile auf ``stdout`` (Konvention aus
+    ``depth_worker``); alle Statusmeldungen laufen über ``stderr``.
+    """
+    # Offline-Sicherheit: niemals versehentlich nach Hugging Face laden.
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+    # Validierung: Mindestens ein Prompt ist erforderlich.
+    if not points and not box:
+        _log("[sam_worker] FEHLER: Mindestens ein Prompt erforderlich: --points oder --box.")
+        sys.exit(EXIT_BACKEND_MISSING)
+
+    input_path = Path(input_path)
+    output_path = Path(output_path)
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Eingabebild nicht gefunden: {input_path}")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Modellauflösung: expliziter --model-path hat Vorrang, sonst automatische
+    # Suche in models/sam2.1/ (Präferenz base_plus -> large -> small -> tiny).
+    resolved_model: Optional[Path] = (
+        Path(model_path) if model_path else _find_sam_model(REPO_ROOT / "models" / "sam2.1")
+    )
+    if resolved_model is None or not resolved_model.is_file():
+        _log("[sam_worker] FEHLER: Kein SAM-2.1-Checkpoint gefunden.")
+        _log("[sam_worker] Bitte --model-path setzen oder einen Checkpoint unter models/sam2.1/ ablegen.")
+        sys.exit(EXIT_BACKEND_MISSING)
+
+    # Config-Auflösung: expliziter --config hat Vorrang, sonst aus dem
+    # Checkpoint-Dateinamen ableiten (tiny/small/base_plus/b+/large).
+    config_name = config
+    if not config_name:
+        variant = _variant_from_name(resolved_model.name)
+        config_name = _CONFIG_BY_VARIANT.get(variant) if variant else None
+    if not config_name:
+        _log(
+            f"[sam_worker] FEHLER: Hydra-Config für {resolved_model.name} nicht ableitbar; "
+            "bitte --config explizit setzen."
+        )
+        sys.exit(EXIT_BACKEND_MISSING)
+
+    # Bild laden und Prompt-Koordinaten validieren (cv2/numpy lazy, damit
+    # --help schnell und torch-frei bleibt).
+    import cv2
+    import numpy as np
+
+    img = cv2.imread(str(input_path), cv2.IMREAD_COLOR)
+    if img is None:
+        _log(f"[sam_worker] FEHLER: Eingabebild konnte nicht geladen werden: {input_path}")
+        sys.exit(EXIT_ERROR)
+    h, w = img.shape[:2]
+    # BGR -> RGB, 3-Kanal uint8 (HWC) – Format, das SAM2ImagePredictor.set_image erwartet.
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+    point_coords: Optional[np.ndarray] = None
+    point_labels: Optional[np.ndarray] = None
+    if points:
+        coords, labels = _parse_points(points)
+        clipped = [
+            [min(max(x, 0.0), float(w - 1)), min(max(y, 0.0), float(h - 1))]
+            for x, y in coords
+        ]
+        point_coords = np.asarray(clipped, dtype=np.float32)
+        point_labels = np.asarray(labels, dtype=np.int32)
+
+    box_arr: Optional[np.ndarray] = None
+    if box:
+        box_arr = np.asarray(_clip_box(_parse_box(box), w, h), dtype=np.float32)
+
+    # Lazy-Import der schweren Backends (erst hier, nicht auf Modulebene).
+    try:
+        import torch  # type: ignore
+    except ImportError:
+        _log("[sam_worker] FEHLER: torch fehlt für SAM-2.1-Inferenz.")
+        sys.exit(EXIT_BACKEND_MISSING)
+    try:
+        from sam2.build_sam import build_sam2  # noqa: PLC0415
+        from sam2.sam2_image_predictor import SAM2ImagePredictor  # noqa: PLC0415
+    except ImportError:
+        _log("[sam_worker] FEHLER: sam2-Paket fehlt (siehe third_party/sam2).")
+        sys.exit(EXIT_BACKEND_MISSING)
+
+    # Device-Auflösung: Default cuda:0 falls verfügbar, sonst cpu.
+    if device is None:
+        device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    torch_device = torch.device(device)
+    dtype_name = "float16" if torch_device.type == "cuda" else "float32"
+
+    masks: Optional[np.ndarray] = None
+    scores: Optional[np.ndarray] = None
+    try:
+        # stdout strikt für die JSON-Zeile reservieren: Modellaufbau,
+        # set_image und predict (Hydra/torch/logging) laufen über stderr.
+        with contextlib.redirect_stdout(sys.stderr):
+            sam_model = build_sam2(
+                config_file=config_name,
+                ckpt_path=str(resolved_model),
+                device=torch_device,
+                mode="eval",
+            )
+            predictor = SAM2ImagePredictor(sam_model)
+            predictor.set_image(rgb)
+            with torch.inference_mode():
+                if torch_device.type == "cuda":
+                    # Kein bf16 auf sm_75 (Turing): nur float16-Autocast.
+                    with torch.amp.autocast("cuda", dtype=torch.float16):
+                        masks, scores, _low_res = predictor.predict(
+                            point_coords=point_coords,
+                            point_labels=point_labels,
+                            box=box_arr,
+                            mask_input=None,
+                            multimask_output=multimask,
+                            return_logits=False,
+                            normalize_coords=True,
+                        )
+                else:
+                    masks, scores, _low_res = predictor.predict(
+                        point_coords=point_coords,
+                        point_labels=point_labels,
+                        box=box_arr,
+                        mask_input=None,
+                        multimask_output=multimask,
+                        return_logits=False,
+                        normalize_coords=True,
+                    )
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _log(f"[sam_worker] FEHLER: SAM-2.1-Inferenz fehlgeschlagen: {exc}")
+        sys.exit(EXIT_ERROR)
+
+    if masks is None or scores is None:
+        _log("[sam_worker] FEHLER: Leere Masken/Scores vom Modell erhalten.")
+        sys.exit(EXIT_ERROR)
+
+    masks_np = np.asarray(masks)
+    if masks_np.ndim == 2:
+        masks_np = masks_np[None, ...]
+    scores_np = np.asarray(scores, dtype=np.float32).reshape(-1)
+    best_index = int(np.argmax(scores_np)) if scores_np.size else 0
+
+    def _to_uint8(mask: np.ndarray) -> np.ndarray:
+        # Sichere Thresholdierung: (mask > 0.5) -> uint8 mit 0/255.
+        return (np.asarray(mask) > 0.5).astype(np.uint8) * 255
+
+    def _apply_feather(mask_u8: np.ndarray) -> np.ndarray:
+        # Optionale Gaussian-Alpha-Blende am Rand (feather=0 => harte binäre Maske).
+        if feather is not None and feather > 0:
+            ksize = int(feather) * 2 + 1
+            return cv2.GaussianBlur(mask_u8, (ksize, ksize), 0)
+        return mask_u8
+
+    # Kandidatenmasken bei --multimask zusätzlich ablegen.
+    candidates: list[str] = []
+    if candidates_dir is not None:
+        cdir = Path(candidates_dir)
+        cdir.mkdir(parents=True, exist_ok=True)
+        for i in range(masks_np.shape[0]):
+            path = cdir / f"mask_{i}.png"
+            cv2.imwrite(str(path), _apply_feather(_to_uint8(masks_np[i])))
+            candidates.append(str(path))
+
+    # Ausgewählte Maske (höchster Score) nach --output schreiben.
+    final_mask = _apply_feather(_to_uint8(masks_np[best_index]))
+    cv2.imwrite(str(output_path), final_mask)
+
+    mask_pixels = int(np.count_nonzero(final_mask))
+    mask_ratio = mask_pixels / float(w * h) if w * h else 0.0
+
+    result = {
+        "backend_used": "sam2.1",
+        "model": str(resolved_model),
+        "config": config_name,
+        "device": device,
+        "dtype": dtype_name,
+        "width": w,
+        "height": h,
+        "multimask": bool(multimask),
+        "selected_index": best_index,
+        "scores": [float(s) for s in scores_np],
+        "mask_pixels": mask_pixels,
+        "mask_ratio": mask_ratio,
+        "output": str(output_path),
+        "candidates": candidates,
+    }
+    print(json.dumps(result, ensure_ascii=False))
+    return result
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="app.workers.sam_worker",
+        description="SAM-2.1-Segmentierung (8-Bit-Graustufenmaske: 0=Hintergrund, 255=Motiv).",
+    )
+    parser.add_argument("--input", required=True, help="Eingabebild (Pfad; BGR -> RGB 3-Kanal).")
+    parser.add_argument("--output", required=True, help="Ausgabe: 8-Bit-Graustufenmaske (0/255).")
+    parser.add_argument(
+        "--model-path",
+        default=None,
+        help="Expliziter Pfad zum SAM-2.1-Checkpoint. Default: Suche in models/sam2.1/ "
+        "(Präferenz base_plus -> large -> small -> tiny).",
+    )
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="Hydra-Config-Name (z. B. configs/sam2.1/sam2.1_hiera_l.yaml). "
+        "Default: aus dem Checkpoint-Dateinamen ableiten.",
+    )
+    parser.add_argument(
+        "--device",
+        default=None,
+        help="Gerät (z. B. cuda:0 oder cpu). Default: cuda:0 falls verfügbar, sonst cpu.",
+    )
+    parser.add_argument(
+        "--points",
+        default=None,
+        help='JSON-String mit [[x, y, label], ...]; label 1=positiv, 0=negativ '
+        "(Koordinaten in Originalbild-Pixeln).",
+    )
+    parser.add_argument(
+        "--box",
+        default=None,
+        help='Box-Prompt [x1, y1, x2, y2] als JSON-String oder kommagetrennt '
+        "(Koordinaten in Originalbild-Pixeln).",
+    )
+    parser.add_argument(
+        "--multimask",
+        action="store_true",
+        help="Bis zu 3 Kandidatenmasken erzeugen; die Maske mit dem höchsten Score "
+        "geht nach --output.",
+    )
+    parser.add_argument(
+        "--candidates-dir",
+        default=None,
+        help="Ordner für zusätzliche Kandidatenmasken (mask_0.png, mask_1.png, ...) bei --multimask.",
+    )
+    parser.add_argument(
+        "--feather",
+        type=int,
+        default=0,
+        help="Gaussian-Alpha-Blende am Rand in Pixeln (Default 0 = harte binäre Maske).",
+    )
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        run_sam_job(
+            input_path=args.input,
+            output_path=args.output,
+            model_path=args.model_path,
+            config=args.config,
+            device=args.device,
+            points=args.points,
+            box=args.box,
+            multimask=args.multimask,
+            candidates_dir=args.candidates_dir,
+            feather=args.feather,
+        )
+    except FileNotFoundError as exc:
+        _log(f"[sam_worker] FEHLER: {exc}")
+        return EXIT_ERROR
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else EXIT_ERROR
+        return code
+    except Exception as exc:  # noqa: BLE001
+        _log(f"[sam_worker] FEHLER: {exc}")
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
