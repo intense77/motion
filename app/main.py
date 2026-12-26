@@ -49,6 +49,8 @@ mimetypes.add_type("text/javascript", ".js")
 # Nur diese ID-Zeichen sind erlaubt -> blockiert Path-Traversal per Konstruktion.
 _ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _FILENAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
+# Kandidatenmasken-Dateinamen (mask_0.png, mask_1.png, ...), flach im Projektordner.
+_MASK_CANDIDATE_RE = re.compile(r"^mask_\d+\.png$")
 # Export-IDs stammen aus secrets.token_hex(12) -> nur Hex, 16..32 Zeichen.
 _EXPORT_ID_RE = re.compile(r"^[a-f0-9]{16,32}$")
 # Nur fertige Export-Videos (.mp4/.mov), kein Pfad/Traversal zulässig.
@@ -462,6 +464,282 @@ async def project_depth(
     _atomic_write_json(project_dir / "project.json", meta)
 
     result["depth_asset"] = "depth_16bit.png"
+    return result
+
+
+@app.post("/api/projects/{project_id}/segment")
+async def project_segment(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """SAM-2.1-Segmentierung per Subprozess-Worker (app.workers.sam_worker).
+
+    JSON-Body: ``points`` (Liste ``[[x, y, label], ...]``), ``box``
+    (``[x1, y1, x2, y2]``), ``multimask`` (bool, Default ``true``),
+    ``feather`` (int, Default ``0``), ``device`` (Default
+    ``PROFILE.interactive_device``). Mindestens ``points`` oder ``box``
+    muss gesetzt sein. Koordinaten werden passend zur ``work.png``-Auflösung
+    vom Client geschickt (der Worker validiert/clippt sie).
+    Danach wird ``assets.mask = "mask.png"`` (plus Kandidatenliste) in
+    project.json gesetzt.
+    """
+    project_dir = _project_dir(project_id)
+    input_path = project_dir / "work.png"
+    if not input_path.is_file():
+        raise HTTPException(status_code=404, detail="work.png fehlt – kein Arbeitsbild im Projekt.")
+
+    if payload is None:
+        payload = {}
+
+    points = payload.get("points")
+    box = payload.get("box")
+    if points is None and box is None:
+        raise HTTPException(status_code=400, detail="Mindestens 'points' oder 'box' erforderlich.")
+
+    multimask = bool(payload.get("multimask", True))
+    try:
+        feather = int(payload.get("feather", 0))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="feather muss eine Ganzzahl sein.") from exc
+    device = str(payload.get("device") or PROFILE.interactive_device)
+
+    output_path = project_dir / "mask.png"
+    cmd = [
+        sys.executable, "-m", "app.workers.sam_worker",
+        "--input", str(input_path),
+        "--output", str(output_path),
+        "--device", device,
+        "--feather", str(feather),
+    ]
+    if points is not None:
+        cmd += ["--points", json.dumps(points, ensure_ascii=False)]
+    if box is not None:
+        cmd += ["--box", json.dumps(box, ensure_ascii=False)]
+    if multimask:
+        # Alte Kandidatenmasken entfernen, damit keine Reste aus früheren Läufen bleiben.
+        for old in project_dir.glob("mask_*.png"):
+            if old.is_file() and _MASK_CANDIDATE_RE.match(old.name):
+                old.unlink(missing_ok=True)
+        # Kandidaten flach direkt im Projektordner ablegen (mask_0.png, mask_1.png, ...).
+        cmd += ["--multimask", "--candidates-dir", str(project_dir)]
+
+    async with _device_lock(device):
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(REPO_ROOT),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+
+    if proc.returncode != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
+        raise HTTPException(
+            status_code=500,
+            detail=f"sam_worker endete mit Code {proc.returncode}: {detail}",
+        )
+
+    # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
+    result: dict[str, Any] = {}
+    for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                result = parsed
+                break
+
+    # project.json aktualisieren: assets.mask (+ Kandidatenliste, atomar).
+    meta = _read_project_json(project_dir)
+    assets = meta.get("assets")
+    if not isinstance(assets, dict):
+        assets = {}
+    assets["mask"] = "mask.png"
+    if multimask:
+        # Flache Kandidatenliste im Projektordner (sortiert nach Index).
+        candidate_names = sorted(
+            (
+                p.name
+                for p in project_dir.glob("mask_*.png")
+                if p.is_file() and _MASK_CANDIDATE_RE.match(p.name)
+            ),
+            key=lambda name: int(name[len("mask_"):-len(".png")]),
+        )
+        assets["mask_candidates"] = candidate_names
+        # Vom Worker gewählte Kandidatendatei vermerken (höchster Score).
+        selected_index = result.get("selected_index")
+        if isinstance(selected_index, int) and f"mask_{selected_index}.png" in candidate_names:
+            assets["mask_selected"] = f"mask_{selected_index}.png"
+    else:
+        assets["mask_candidates"] = []
+        assets.pop("mask_selected", None)
+    meta["assets"] = assets
+    _atomic_write_json(project_dir / "project.json", meta)
+
+    result["mask_asset"] = "mask.png"
+    return result
+
+
+@app.post("/api/projects/{project_id}/mask/select")
+async def project_mask_select(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """Kandidatenmaske als aktive Maske auswählen.
+
+    JSON-Body: ``{"index": 0}`` oder ``{"filename": "mask_0.png"}``
+    (sonst HTTP 400). Akzeptiert werden nur Namen, die in
+    ``assets.mask_candidates`` stehen, auf ``^mask_\\d+\\.png$``
+    matchen und direkt im Projektordner liegen. Die ausgewählte Datei
+    wird atomar nach ``mask.png`` **kopiert** (nicht verschoben, damit
+    beliebig hin- und herschaltbar bleibt).
+    """
+    project_dir = _project_dir(project_id)
+    if payload is None:
+        payload = {}
+
+    # Ziel-Dateinamen aus 'index' oder 'filename' ableiten.
+    filename: str | None = None
+    index = payload.get("index")
+    raw_filename = payload.get("filename")
+    if isinstance(index, int) and not isinstance(index, bool):
+        filename = f"mask_{index}.png"
+    elif isinstance(raw_filename, str):
+        filename = raw_filename.strip()
+    if filename is None or not _MASK_CANDIDATE_RE.match(filename):
+        raise HTTPException(
+            status_code=400,
+            detail="Ungültige Auswahl: 'index' (Ganzzahl) oder 'filename' (mask_<n>.png) erforderlich.",
+        )
+
+    # Nur registrierte Kandidaten akzeptieren.
+    meta = _read_project_json(project_dir)
+    assets = meta.get("assets")
+    candidates = assets.get("mask_candidates") if isinstance(assets, dict) else None
+    if not isinstance(candidates, list) or filename not in candidates:
+        raise HTTPException(status_code=404, detail="Kandidat nicht in assets.mask_candidates.")
+
+    # Pfadprüfung wie in get_project_file: muss direkt im Projektordner liegen.
+    src = (project_dir / filename).resolve()
+    if src.parent != project_dir.resolve() or not src.is_file():
+        raise HTTPException(status_code=404, detail="Datei nicht gefunden.")
+
+    # Atomar kopieren: Temp-Datei im Zielordner, dann os.replace.
+    tmp_path = project_dir / f".mask_select_{uuid.uuid4().hex}.tmp"
+    try:
+        shutil.copyfile(src, tmp_path)
+        os.replace(tmp_path, project_dir / "mask.png")
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    # project.json atomar aktualisieren.
+    assets["mask"] = "mask.png"
+    assets["mask_selected"] = filename
+    meta["assets"] = assets
+    _atomic_write_json(project_dir / "project.json", meta)
+
+    return {"mask_asset": "mask.png", "mask_selected": filename}
+
+
+@app.post("/api/projects/{project_id}/inpaint")
+async def project_inpaint(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """LaMa-Inpainting per Subprozess-Worker (app.workers.inpaint_worker).
+
+    JSON-Body: ``dilate`` (int, Default ``10``), ``feather`` (int, Default
+    ``4``), ``max_side`` (int, Default ``PROFILE.max_work_px``), ``device``
+    (Default ``PROFILE.interactive_device``), ``target`` (``"work"`` |
+    ``"stage"``, Default ``"work"``). ``target="stage"`` nutzt für den
+    Inpaint-Eingang die höher auflösende ``stage.png``; fehlt sie, wird auf
+    ``work.png`` zurückgefallen. Danach wird ``assets.bg_clean =
+    "bg_clean.png"`` in project.json gesetzt.
+    """
+    project_dir = _project_dir(project_id)
+    input_path = project_dir / "work.png"
+    mask_path = project_dir / "mask.png"
+    if not input_path.is_file():
+        raise HTTPException(status_code=404, detail="work.png fehlt – kein Arbeitsbild im Projekt.")
+    if not mask_path.is_file():
+        raise HTTPException(status_code=404, detail="mask.png fehlt – zuerst /segment ausführen.")
+
+    if payload is None:
+        payload = {}
+
+    target = str(payload.get("target") or "work").lower().strip()
+    if target not in ("work", "stage"):
+        raise HTTPException(status_code=400, detail="target muss 'work' oder 'stage' sein.")
+    if target == "stage":
+        stage_path = project_dir / "stage.png"
+        if stage_path.is_file():
+            input_path = stage_path
+
+    def _int_field(name: str, default: int) -> int:
+        try:
+            return int(payload.get(name, default))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"{name} muss eine Ganzzahl sein.") from exc
+
+    dilate = _int_field("dilate", 10)
+    feather = _int_field("feather", 4)
+    max_side = _int_field("max_side", PROFILE.max_work_px)
+    device = str(payload.get("device") or PROFILE.interactive_device)
+
+    output_path = project_dir / "bg_clean.png"
+    cmd = [
+        sys.executable, "-m", "app.workers.inpaint_worker",
+        "--input", str(input_path),
+        "--mask", str(mask_path),
+        "--output", str(output_path),
+        "--device", device,
+        "--dilate", str(dilate),
+        "--feather", str(feather),
+        "--max-side", str(max_side),
+    ]
+
+    async with _device_lock(device):
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(REPO_ROOT),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+
+    if proc.returncode != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
+        raise HTTPException(
+            status_code=500,
+            detail=f"inpaint_worker endete mit Code {proc.returncode}: {detail}",
+        )
+
+    # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
+    result: dict[str, Any] = {}
+    for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                result = parsed
+                break
+
+    # project.json aktualisieren: assets.bg_clean = "bg_clean.png" (atomar).
+    meta = _read_project_json(project_dir)
+    assets = meta.get("assets")
+    if not isinstance(assets, dict):
+        assets = {}
+    assets["bg_clean"] = "bg_clean.png"
+    meta["assets"] = assets
+    _atomic_write_json(project_dir / "project.json", meta)
+
+    result["bg_clean_asset"] = "bg_clean.png"
     return result
 
 
