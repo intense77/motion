@@ -254,6 +254,7 @@ def list_projects() -> list[dict[str, Any]]:
         projects.append(
             {
                 "id": child.name,
+                "name": str(data.get("name") or "").strip(),
                 "mode": data.get("mode", ""),
                 "assets": data.get("assets", {}),
                 "duration": data.get("duration", 0.0),
@@ -362,7 +363,25 @@ def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="'assets' muss ein Objekt sein.")
         clean_assets: dict[str, Any] = {}
         for key, value in assets.items():
-            clean_assets[str(key)] = _sanitize_asset_name(value)
+            k = str(key)
+            if k == "mask_candidates":
+                if not isinstance(value, list):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="'assets.mask_candidates' muss eine Liste von Dateinamen sein.",
+                    )
+                clean_list: list[str] = []
+                for item in value:
+                    sanitized = _sanitize_asset_name(item)
+                    if not _MASK_CANDIDATE_RE.match(sanitized):
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Ungültiger Kandidaten-Dateiname: {item!r}",
+                        )
+                    clean_list.append(sanitized)
+                clean_assets[k] = clean_list
+            else:
+                clean_assets[k] = _sanitize_asset_name(value)
         payload = {k: v for k, v in payload.items() if k != "assets"}
         payload["assets"] = clean_assets
 
