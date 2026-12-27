@@ -261,6 +261,7 @@ const FG_VERT = `
 const FG_FRAG = `
   uniform sampler2D uMap;
   uniform sampler2D uMaskMap;
+  uniform vec2 uMaskTexelSize;
   uniform float uGrainAmount;
   uniform float uGrainSize;
   uniform float uVignetteAmount;
@@ -274,7 +275,16 @@ const FG_FRAG = `
   }
 
   void main() {
+    // Weiche, anti-aliasierte Vordergrundkante: 5-Tap-Kreuzfilter über die
+    // Maskentextur (Texelgröße wird von JS gesetzt), damit die binäre Maske
+    // (hart 0/255) im 3D-View keine Treppenkanten erzeugt.
+    vec2 texel = max(uMaskTexelSize, vec2(0.0));
     float m = texture2D(uMaskMap, vUv).r;
+    m += texture2D(uMaskMap, vUv + vec2(texel.x, 0.0)).r;
+    m += texture2D(uMaskMap, vUv - vec2(texel.x, 0.0)).r;
+    m += texture2D(uMaskMap, vUv + vec2(0.0, texel.y)).r;
+    m += texture2D(uMaskMap, vUv - vec2(0.0, texel.y)).r;
+    m *= 0.2;
     float alpha = smoothstep(0.15, 0.85, m);
     if (alpha < 0.02) discard;
     vec3 col = texture2D(uMap, vUv).rgb;
@@ -560,6 +570,7 @@ async function boot() {
     uniforms: {
       uMap: { value: null },
       uMaskMap: { value: null },
+      uMaskTexelSize: { value: new THREE.Vector2(1.0, 1.0) },
       uDepthMap: { value: null },
       uIsParallax: { value: 0.0 },
       uParallaxStrength: { value: state.effects.parallaxStrength },
@@ -2504,7 +2515,6 @@ async function boot() {
     mainMat.uniforms.uHighlightEnabled.value = isDoc && state.effects.highlightEnabled ? 1.0 : 0.0;
     mainMat.uniforms.uHighlightProgress.value = state.effects.highlightAlways ? 1.0 : eased;
     mainMat.uniforms.uDimStrength.value = state.effects.dimStrength;
-    mainMat.uniforms.uDofAmount.value = state.effects.dofAmount;
     mainMat.uniforms.uGrainAmount.value = state.effects.grainAmount;
     mainMat.uniforms.uGrainSize.value = Math.max(1.0, canvas.height / 480.0);
     mainMat.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
@@ -2545,11 +2555,32 @@ async function boot() {
     mainMat.uniforms.uMap.value = splitActive ? bgCleanTex : baseTex;
     mainMat.uniforms.uLayerSplit.value = splitActive ? 1.0 : 0.0;
     mainMat.uniforms.uBgFillDepth.value = state.effects.bgFillDepth;
+    // Foto-Modus: DoF-Fokus mittig (nicht auf dem Dokument-Ausschnitt unten
+    // rechts) und im Split-Zustand deutlich gedämpft, damit der Sticker-
+    // Kontrast zwischen scharfer Oper und unscharfer linker Skyline
+    // verschwindet. state.effects.dofAmount bleibt unverändert (Dokument-
+    // Modus unberührt); der Regler reagiert weiter spürbar (Faktor 0.2).
+    if (isDoc) {
+      mainMat.uniforms.uDofAmount.value = state.effects.dofAmount;
+    } else {
+      mainMat.uniforms.uFocusUv.value.set(0.5, 0.5);
+      mainMat.uniforms.uDofAmount.value = splitActive
+        ? state.effects.dofAmount * 0.2
+        : state.effects.dofAmount;
+    }
     if (fgMesh) {
       fgMesh.visible = splitActive;
       if (splitActive) {
         fgMat.uniforms.uMap.value = baseTex;
         fgMat.uniforms.uMaskMap.value = maskTex;
+        // Texelgröße der Maskentextur für den 5-Tap-Kreuzfilter in FG_FRAG
+        // (kein WebGL2-textureSize() – explizit aus der Bildgröße setzen).
+        if (maskTex.image && maskTex.image.width && maskTex.image.height) {
+          fgMat.uniforms.uMaskTexelSize.value.set(
+            1.0 / maskTex.image.width,
+            1.0 / maskTex.image.height
+          );
+        }
         fgMat.uniforms.uDepthMap.value = depthTex;
         fgMat.uniforms.uIsParallax.value = mainMat.uniforms.uIsParallax.value;
         fgMat.uniforms.uParallaxStrength.value = mainMat.uniforms.uParallaxStrength.value;
