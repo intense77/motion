@@ -881,6 +881,7 @@ async function boot() {
   modeSel.addEventListener('change', () => {
     state.mode = modeSel.value;
     projectDirty = true;
+    updateDirtyUi();
     syncUiFromState();
   });
 
@@ -910,6 +911,7 @@ async function boot() {
     lastInpaintedMask = null;
     bgDirty = false;
     projectDirty = false;
+    updateDirtyUi();
     resetSelectionState();
   }
   el('file-image').addEventListener('change', (e) => { activeProjectId = null; activeSourceLabel = 'Lokale Datei'; clearServerLayerAssets(); updateModeLine(); loadImageFile(e.target.files[0], 'base'); });
@@ -948,6 +950,7 @@ async function boot() {
     el(id).addEventListener('input', () => {
       state.effects[key] = parseFloat(el(id).value);
       projectDirty = true;
+      updateDirtyUi();
       syncUiFromState();
     });
   }
@@ -959,6 +962,7 @@ async function boot() {
   el('layer-split-enabled').addEventListener('change', (e) => {
     state.effects.layerSplitEnabled = e.target.checked;
     projectDirty = true;
+    updateDirtyUi();
     syncUiFromState();
   });
   bindEffectSlider('dof-amount', 'dofAmount');
@@ -996,6 +1000,9 @@ async function boot() {
       fov: liveCam.fov,
     };
     projectDirty = true;
+    updateDirtyUi();
+    flashButtonSuccess(el('btn-set-start'), '✓ Übernommen', 1500);
+    showToast('Start-Keyframe übernommen.', 'ok', 1500);
   });
   el('btn-set-end').addEventListener('click', () => {
     state.keyframes.end = {
@@ -1004,6 +1011,9 @@ async function boot() {
       fov: liveCam.fov,
     };
     projectDirty = true;
+    updateDirtyUi();
+    flashButtonSuccess(el('btn-set-end'), '✓ Übernommen', 1500);
+    showToast('End-Keyframe übernommen.', 'ok', 1500);
   });
 
   // Ansicht auf einen Fahrplan-Punkt setzen (ohne den State zu ändern)
@@ -1024,6 +1034,8 @@ async function boot() {
   el('btn-reset-view').addEventListener('click', () => {
     liveCam.manualOverride = false;
     camStatusFromProgress();
+    flashButtonSuccess(el('btn-reset-view'), '✓ Zurückgesetzt', 1500);
+    showToast('Ansicht zurückgesetzt.', 'ok', 1500);
   });
 
   el('btn-export-json').addEventListener('click', () => {
@@ -1048,6 +1060,9 @@ async function boot() {
     a.download = 'project.json';
     a.click();
     URL.revokeObjectURL(a.href);
+    setActionStatus(`project.json heruntergeladen (${timeStampHHMM()}).`, 'ok');
+    showToast('project.json wurde heruntergeladen.', 'ok');
+    flashButtonSuccess(el('btn-export-json'), '✓ Heruntergeladen');
   });
 
   // Einfache Maussteuerung ohne OrbitControls-Addon
@@ -1337,6 +1352,11 @@ async function boot() {
       inpBtn.disabled = !canInteract || !hasMask;
       inpBtn.classList.toggle('is-warning', canInteract && hasMask && (!bgCleanTex || bgDirty));
     }
+    const delMaskBtn = el('btn-delete-mask');
+    if (delMaskBtn) {
+      const hasCandidates = !!((state.assets && state.assets.mask_candidates) || []).length;
+      delMaskBtn.disabled = !(canInteract && (hasMask || !!bgCleanTex || hasCandidates));
+    }
     const dirtyHint = el('bg-dirty-hint');
     if (dirtyHint) dirtyHint.classList.toggle('hidden', !bgDirty);
     if (maskCandidatesEl) {
@@ -1582,7 +1602,7 @@ async function boot() {
     const pid = activeProjectId;
     aiJobRunning = true;
     updateSegmentControls();
-    setActionStatus('Motiv wird freigestellt …');
+    setActionStatus('Motiv wird freigestellt …', 'busy');
     try {
       const res = await withBusyButton(el('btn-run-segment'), 'Stelle Motiv frei … (~2–6 s)', () =>
         apiJson(`/api/projects/${encodeURIComponent(pid)}/segment`, {
@@ -1615,9 +1635,12 @@ async function boot() {
       drawSelectOverlay();
       const pct = typeof res.mask_ratio === 'number' ? (res.mask_ratio * 100).toFixed(1) : '?';
       const idx = typeof res.selected_index === 'number' ? res.selected_index + 1 : 1;
-      setActionStatus(`Motiv freigestellt (${pct} % abgedeckt, Vorschlag ${idx}). Die Vorschau bleibt für Korrekturen offen.`);
+      setActionStatus(`Motiv freigestellt (${pct} % abgedeckt, Vorschlag ${idx}). Die Vorschau bleibt für Korrekturen offen. (${timeStampHHMM()})`, 'ok');
+      showToast('Motiv wurde freigestellt.', 'ok');
+      flashButtonSuccess(el('btn-run-segment'), '✓ Freigestellt');
     } catch (err) {
-      setActionStatus('Motiv konnte nicht freigestellt werden: ' + err.message, true);
+      setActionStatus('Motiv konnte nicht freigestellt werden: ' + err.message, 'error');
+      showToast('Motiv konnte nicht freigestellt werden: ' + err.message, 'error');
     } finally {
       aiJobRunning = false;
       updateSegmentControls();
@@ -1629,7 +1652,7 @@ async function boot() {
     const pid = activeProjectId;
     aiJobRunning = true;
     updateSegmentControls();
-    setActionStatus(`Übernehme Vorschlag ${idx + 1} …`);
+    setActionStatus(`Übernehme Vorschlag ${idx + 1} …`, 'busy');
     try {
       const candBtn = maskCandidatesEl ? maskCandidatesEl.querySelectorAll('button')[idx] : null;
       const res = await withBusyButton(candBtn, 'Wechsle …', () =>
@@ -1651,9 +1674,11 @@ async function boot() {
       renderMaskCandidates();
       drawSelectOverlay();
       const inpaintHint = bgCleanTex ? ' Für ein passendes Loch im Hintergrund ggf. „Hintergrund füllen“ neu starten.' : '';
-      setActionStatus(`Vorschlag ${idx + 1} ist jetzt aktiv.${inpaintHint}`);
+      setActionStatus(`Vorschlag ${idx + 1} ist jetzt aktiv.${inpaintHint}`, 'ok');
+      showToast('Masken-Vorschlag übernommen.', 'ok', 2200);
     } catch (err) {
-      setActionStatus('Vorschlag konnte nicht übernommen werden: ' + err.message, true);
+      setActionStatus('Vorschlag konnte nicht übernommen werden: ' + err.message, 'error');
+      showToast('Vorschlag konnte nicht übernommen werden: ' + err.message, 'error');
     } finally {
       aiJobRunning = false;
       updateSegmentControls();
@@ -1667,7 +1692,7 @@ async function boot() {
     const feather = parseInt(el('inpaint-feather').value, 10) || 0;
     aiJobRunning = true;
     updateSegmentControls();
-    setActionStatus('Hintergrund wird gefüllt …');
+    setActionStatus('Hintergrund wird gefüllt …', 'busy');
     try {
       const res = await withBusyButton(el('btn-run-inpaint'), 'Fülle Hintergrund … (~3–10 s)', () =>
         apiJson(`/api/projects/${encodeURIComponent(pid)}/inpaint`, {
@@ -1686,16 +1711,60 @@ async function boot() {
       setSelectMode(false);
       const px = typeof res.inpainted_pixels === 'number' ? res.inpainted_pixels : '?';
       console.debug(`[inpaint] dilate=${dilate}, feather=${feather}, pixels=${px}`);
-      setActionStatus('Hintergrund ist bereit.');
+      setActionStatus(`Hintergrund ist bereit (${timeStampHHMM()}).`, 'ok');
+      showToast('Hintergrund wurde gefüllt.', 'ok');
+      flashButtonSuccess(el('btn-run-inpaint'), '✓ Hintergrund gefüllt');
       if (state.mode === 'document') {
         if (confirm('Hintergrund ist bereit. Jetzt auf „Foto 2.5D-Parallax“ umschalten, damit der 3D-Effekt sichtbar wird?')) {
           state.mode = 'photo_parallax';
           projectDirty = true;
+          updateDirtyUi();
           syncUiFromState();
         }
       }
     } catch (err) {
-      setActionStatus('Hintergrund konnte nicht gefüllt werden: ' + err.message, true);
+      setActionStatus('Hintergrund konnte nicht gefüllt werden: ' + err.message, 'error');
+      showToast('Hintergrund konnte nicht gefüllt werden: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
+  async function deleteMaskFromServer() {
+    if (!activeProjectId || aiJobRunning) return;
+    if (!confirm('Aktuelle Maske, alle Vorschläge und den aufgefüllten Hintergrund dauerhaft entfernen?')) return;
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus('Maske wird entfernt …', 'busy');
+    try {
+      const res = await withBusyButton(el('btn-delete-mask'), 'Entferne Maske …', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/mask`, { method: 'DELETE' })
+      );
+      if (activeProjectId !== pid) return;
+      // Lokalen Zustand zurücksetzen: keine Maske, kein gefüllter Hintergrund.
+      setMaskTexture(null);
+      setBgCleanTexture(null);
+      lastInpaintedMask = null;
+      bgDirty = false;
+      if (state.assets) {
+        state.assets.mask = null;
+        state.assets.mask_candidates = [];
+        state.assets.mask_selected = null;
+        state.assets.bg_clean = null;
+      }
+      selState.maskTintCanvas = null;
+      selState.lastScores = [];
+      renderMaskCandidates();
+      if (selectMode) drawSelectOverlay();
+      updateSegmentControls();
+      setActionStatus(`Maske und Hintergrund entfernt. (${timeStampHHMM()})`, 'ok');
+      showToast('Maske und Hintergrund entfernt.', 'ok');
+      flashButtonSuccess(el('btn-delete-mask'), '✓ Entfernt');
+    } catch (err) {
+      setActionStatus('Maske konnte nicht entfernt werden: ' + err.message, 'error');
+      showToast('Maske konnte nicht entfernt werden: ' + err.message, 'error');
     } finally {
       aiJobRunning = false;
       updateSegmentControls();
@@ -1707,9 +1776,99 @@ async function boot() {
     backendStatusEl.classList.toggle('error', !!isError);
   }
 
-  function setActionStatus(msg, isError) {
+  function setActionStatus(msg, levelOrError) {
+    // Abwärtskompatibel: true -> 'error', false/undefined -> 'info'
+    let level = 'info';
+    if (levelOrError === true) level = 'error';
+    else if (typeof levelOrError === 'string') level = levelOrError;
     actionStatusEl.textContent = msg || '';
-    actionStatusEl.classList.toggle('error', !!isError);
+    actionStatusEl.classList.remove('ok', 'busy', 'warning', 'error');
+    if (level !== 'info') actionStatusEl.classList.add(level);
+  }
+
+  // ---------- Rückmelde-Hilfsfunktionen (Status-Zeile, Toasts, Button-Flash, Dirty-Badge) ----------
+
+  function timeStampHHMM() {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  const toastIcons = { ok: '✓', warning: '⚠', error: '✕', busy: '…', info: 'ℹ' };
+  const successFlashTimers = new WeakMap();
+
+  function showToast(msg, kind = 'info', durationMs) {
+    const container = el('toast-container');
+    if (!container) return { close() {} };
+    kind = toastIcons[kind] ? kind : 'info';
+    // Max. 2 gleichzeitige Toasts: älteren Nicht-Error-Toast zuerst entfernen
+    const existing = Array.from(container.querySelectorAll('.toast'));
+    if (existing.length >= 2) {
+      const victim = existing.find((t) => !t.classList.contains('error')) || existing[0];
+      victim.remove();
+    }
+    const toast = document.createElement('div');
+    toast.className = `toast ${kind}`;
+    const label = document.createElement('span');
+    label.textContent = `${toastIcons[kind]} ${msg}`;
+    toast.appendChild(label);
+    let timer = null;
+    const close = () => {
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      toast.remove();
+    };
+    if (kind === 'error') {
+      // Fehler bleiben bis zum manuellen Schließen (×-Button oder Klick auf den Toast)
+      const closeBtn = document.createElement('button');
+      closeBtn.className = 'toast-close';
+      closeBtn.type = 'button';
+      closeBtn.textContent = '×';
+      closeBtn.setAttribute('aria-label', 'Meldung schließen');
+      closeBtn.addEventListener('click', (e) => { e.stopPropagation(); close(); });
+      toast.appendChild(closeBtn);
+      toast.addEventListener('click', close);
+    }
+    container.appendChild(toast);
+    const autoMs = (durationMs !== undefined && durationMs !== null)
+      ? durationMs
+      : (kind === 'busy' || kind === 'error') ? 0 : (kind === 'warning' ? 5000 : 3500);
+    if (autoMs > 0) timer = setTimeout(close, autoMs);
+    return { close };
+  }
+
+  function flashButtonSuccess(btn, label, ms = 2200) {
+    if (!btn) return;
+    // Originaltext nur speichern, wenn der Button nicht gerade busy/success ist
+    // (verhindert doppelte Überschreibung bei schnellem Doppelklick!)
+    if (!btn.classList.contains('is-busy') && !btn.classList.contains('is-success')) {
+      btn.dataset.origLabel = btn.textContent;
+    }
+    const running = successFlashTimers.get(btn);
+    if (running) clearTimeout(running);
+    btn.classList.add('is-success');
+    btn.textContent = label;
+    const timer = setTimeout(() => {
+      successFlashTimers.delete(btn);
+      btn.classList.remove('is-success');
+      // Originaltext nur zurücksetzen, wenn der Button nicht gerade busy ist
+      // (withBusyButton setzt ihn im finally-Block zurück)
+      if (!btn.classList.contains('is-busy') && btn.dataset.origLabel !== undefined) {
+        btn.textContent = btn.dataset.origLabel;
+        delete btn.dataset.origLabel;
+      }
+    }, ms);
+    successFlashTimers.set(btn, timer);
+  }
+
+  function updateDirtyUi() {
+    const dirty = projectDirty && !!activeProjectId;
+    const badge = el('dirty-badge');
+    if (badge) {
+      badge.classList.toggle('hidden', !dirty);
+      // Zusätzlich absichern, falls keine .hidden-CSS-Regel existiert
+      badge.style.display = dirty ? '' : 'none';
+    }
+    const saveBtn = el('btn-save-project');
+    if (saveBtn) saveBtn.classList.toggle('is-warning', dirty && !saveBtn.disabled);
   }
 
   function setBackendControlsEnabled(enabled) {
@@ -1785,7 +1944,7 @@ async function boot() {
     }
   }
 
-  async function loadProjectById(projectId) {
+  async function loadProjectById(projectId, silent = false) {
     if (!projectId) return;
     try {
       const project = await apiJson(`/api/projects/${encodeURIComponent(projectId)}`);
@@ -1866,14 +2025,17 @@ async function boot() {
         bgDirty = false;
       }
       projectDirty = false;
+      updateDirtyUi();
       resetSelectionState();
       if (newMaskTex && newMaskTex.image) {
         selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
       }
       renderMaskCandidates();
-      setActionStatus(`Projekt „${projectId}" geladen.`);
+      setActionStatus(`Projekt „${project.name || projectId}“ geladen (${timeStampHHMM()}).`, 'ok');
+      if (!silent) showToast(`Projekt „${project.name || projectId}“ geladen.`, 'ok', 2500);
     } catch (err) {
-      setActionStatus(`Projekt ${projectId} nicht ladbar: ${err.message}`, true);
+      setActionStatus(`Projekt ${projectId} nicht ladbar: ${err.message}`, 'error');
+      showToast(`Projekt ${projectId} nicht ladbar: ${err.message}`, 'error');
     }
   }
 
@@ -1889,9 +2051,12 @@ async function boot() {
     fd.append('mode', state.mode || 'document');
     const name = el('backend-project-name').value.trim();
     if (name) fd.append('name', name);
+    const createBtn = el('btn-create-project');
     try {
-      setActionStatus('Projekt wird angelegt …');
-      const result = await apiJson('/api/projects', { method: 'POST', body: fd });
+      setActionStatus('Projekt wird angelegt …', 'busy');
+      const result = await withBusyButton(createBtn, 'Lege an …', () =>
+        apiJson('/api/projects', { method: 'POST', body: fd })
+      );
       fileInput.value = '';
       el('backend-project-name').value = '';
       await refreshProjectList();
@@ -1899,15 +2064,23 @@ async function boot() {
         projectSelectEl.value = result.id;
         await loadProjectById(result.id);
       }
+      setActionStatus(`Projekt „${name || (result && result.id) || ''}“ angelegt (${timeStampHHMM()}).`, 'ok');
+      showToast('Projekt wurde angelegt.', 'ok');
+      flashButtonSuccess(createBtn, '✓ Angelegt');
     } catch (err) {
-      setActionStatus('Projekt anlegen fehlgeschlagen: ' + err.message, true);
+      setActionStatus('Projekt anlegen fehlgeschlagen: ' + err.message, 'error');
+      showToast('Projekt anlegen fehlgeschlagen: ' + err.message, 'error');
     }
   }
 
   // Kleines Lade-Feedback direkt am Button: Text ersetzen + .is-busy-Klasse
   async function withBusyButton(btn, busyLabel, fn) {
     if (!btn) return fn();
-    const original = btn.textContent;
+    // Laufenden Success-Flash abbrechen und Originaltext defensiv lesen
+    const running = successFlashTimers.get(btn);
+    if (running) { clearTimeout(running); successFlashTimers.delete(btn); }
+    btn.classList.remove('is-success');
+    const original = btn.dataset.origLabel || btn.textContent;
     btn.textContent = busyLabel;
     btn.classList.add('is-busy');
     try {
@@ -1926,7 +2099,7 @@ async function boot() {
     const backend = el('depth-backend').value || 'auto';
     const btn = el('btn-run-depth');
     btn.disabled = true;
-    setActionStatus('Tiefen-Berechnung läuft …');
+    setActionStatus('Tiefen-Berechnung läuft …', 'busy');
     try {
       const result = await withBusyButton(btn, 'Berechne Tiefe … (~3–8 s)', () =>
         apiJson(
@@ -1943,9 +2116,12 @@ async function boot() {
       const used = (result && result.backend_used) ? result.backend_used : backend;
       const device = (result && result.device) ? ` auf ${result.device}` : '';
       console.debug(`[depth] Backend: ${used}${device}`);
-      setActionStatus('Tiefe wurde berechnet.');
+      setActionStatus(`Tiefe wurde berechnet (${timeStampHHMM()}).`, 'ok');
+      showToast('Tiefenkarte wurde berechnet.', 'ok');
+      flashButtonSuccess(btn, '✓ Tiefe berechnet');
     } catch (err) {
-      setActionStatus('Tiefen-Berechnung fehlgeschlagen: ' + err.message, true);
+      setActionStatus('Tiefen-Berechnung fehlgeschlagen: ' + err.message, 'error');
+      showToast('Tiefen-Berechnung fehlgeschlagen: ' + err.message, 'error');
     } finally {
       btn.disabled = false;
     }
@@ -1971,17 +2147,24 @@ async function boot() {
       effects: state.effects,
       keyframes: state.keyframes,
     };
+    const saveBtn = el('btn-save-project');
     try {
-      setActionStatus('Projekt wird gespeichert …');
-      await apiJson(`/api/projects/${encodeURIComponent(activeProjectId)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      setActionStatus(`Projekt „${activeProjectId}" gespeichert.`);
+      setActionStatus('Projekt wird gespeichert …', 'busy');
+      await withBusyButton(saveBtn, 'Speichere …', () =>
+        apiJson(`/api/projects/${encodeURIComponent(activeProjectId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      );
+      setActionStatus(`Projekt gespeichert (${timeStampHHMM()}).`, 'ok');
+      showToast('Projekt auf Server gespeichert.', 'ok');
+      flashButtonSuccess(saveBtn, '✓ Gespeichert');
       projectDirty = false;
+      updateDirtyUi();
     } catch (err) {
-      setActionStatus('Speichern fehlgeschlagen: ' + err.message, true);
+      setActionStatus('Speichern fehlgeschlagen: ' + err.message, 'error');
+      showToast('Speichern fehlgeschlagen: ' + err.message, 'error');
     }
   }
 
@@ -2000,7 +2183,12 @@ async function boot() {
     }
   }
 
-  el('btn-refresh-projects').addEventListener('click', refreshProjectList);
+  el('btn-refresh-projects').addEventListener('click', async () => {
+    await refreshProjectList();
+    // Nur beim manuellen Klick feedbacken (Initial-Boot bleibt leise)
+    flashButtonSuccess(el('btn-refresh-projects'), '✓ Aktualisiert', 1600);
+    setActionStatus(`Projektliste aktualisiert (${timeStampHHMM()}).`, 'ok');
+  });
   projectSelectEl.addEventListener('change', () => {
     if (projectDirty && activeProjectId && projectSelectEl.value && projectSelectEl.value !== activeProjectId) {
       if (!confirm('Es gibt ungespeicherte Änderungen. Trotzdem zu einem anderen Projekt wechseln?')) {
@@ -2051,6 +2239,7 @@ async function boot() {
   });
   el('btn-run-segment').addEventListener('click', runSegmentJob);
   el('btn-run-inpaint').addEventListener('click', runInpaintJob);
+  el('btn-delete-mask').addEventListener('click', deleteMaskFromServer);
   el('inpaint-dilate').addEventListener('input', (e) => {
     el('val-dilate').textContent = e.target.value;
   });
@@ -2235,6 +2424,7 @@ async function boot() {
       let msg = `Fertig: ${fin.filename} · ${fin.encoder_used} · ${(fin.size_bytes / 1048576).toFixed(1)} MB`;
       if (fin.fallback_triggered) msg += ' (Fallback-Encoder wurde genutzt)';
       setExportStatus(msg);
+      showToast(`Video-Export fertig: ${fin.filename}`, 'ok');
       dlLink.href = fin.download_url;
       dlLink.download = fin.filename;
       dlLink.classList.remove('hidden');
@@ -2248,6 +2438,7 @@ async function boot() {
       exportId = null;
       const aborted = !!(err && err.name === 'AbortError');
       setExportStatus(aborted ? 'Export abgebrochen.' : `Export fehlgeschlagen: ${err.message}`, !aborted);
+      showToast(aborted ? 'Export abgebrochen.' : `Export fehlgeschlagen: ${err.message}`, 'error');
     } finally {
       isExporting = false;
       exportAbortController = null;
@@ -2269,6 +2460,7 @@ async function boot() {
 
   loadDemoAssets();
   syncUiFromState();
+  updateDirtyUi(); // Anfangszustand: Badge versteckt, Speichern-Button neutral
   resize();
   initBackend();
 

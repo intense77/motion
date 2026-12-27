@@ -16,10 +16,12 @@
       --bg: #121417;
       --panel: #1a1e24;
       --border: #2c333d;
-      --text: #e6e9ef;
-      --muted: #9aa4b2;
+      --text: #f1f5f9;
+      --muted: #b8c2d0;
       --accent: #d9a043;
       --danger: #e06c75;
+      --success: #6fcf8b;
+      --warn: #f0b429;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -27,8 +29,9 @@
       height: 100%;
       background: var(--bg);
       color: var(--text);
-      font-family: system-ui, -apple-system, sans-serif;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       font-size: 13px;
+      line-height: 1.45;
     }
     .layout {
       display: grid;
@@ -53,25 +56,26 @@
     fieldset {
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 10px;
+      padding: 12px;
       margin: 0;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 10px;
     }
     legend {
-      color: var(--muted);
-      font-size: 11px;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.06em;
-      padding: 0 4px;
+      padding: 0 4px 4px 4px;
     }
     label {
       display: flex;
       flex-direction: column;
       gap: 3px;
       color: var(--muted);
-      font-size: 12px;
+      font-size: 13px;
     }
     .row {
       display: flex;
@@ -92,7 +96,7 @@
     }
     input[type="checkbox"] { margin: 0; flex-shrink: 0; }
     .control-help {
-      font-size: 11px;
+      font-size: 12px;
       color: var(--muted);
       line-height: 1.35;
       margin: 1px 0 4px 0;
@@ -105,28 +109,29 @@
     .btn-block { width: 100%; }
     .dimmed { opacity: 0.55; }
     details { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
-    details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 4px; }
     details[open] { display: flex; flex-direction: column; gap: 8px; }
     input[type="range"] { width: 100%; accent-color: var(--accent); }
-    input[type="file"] { font-size: 11px; color: var(--muted); width: 100%; }
+    input[type="file"] { font-size: 12px; color: var(--muted); width: 100%; }
     input[type="number"], input[type="text"], select {
       background: #12151a;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 4px;
-      padding: 4px 6px;
-      font-size: 12px;
+      padding: 5px 8px;
+      font-size: 13px;
     }
     button {
       background: #252b34;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 4px;
-      padding: 6px 8px;
-      font-size: 12px;
+      padding: 7px 10px;
+      font-size: 13px;
       cursor: pointer;
     }
     button:hover { border-color: var(--accent); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     button.primary {
       background: var(--accent);
       color: #14120e;
@@ -177,7 +182,7 @@
     .tool-row { display: flex; gap: 4px; flex-wrap: wrap; }
     .tool-row button { flex: 1 1 auto; padding: 5px 6px; white-space: nowrap; }
     .cand-row { display: flex; gap: 4px; flex-wrap: wrap; }
-    .cand-row button { flex: 1 1 0; padding: 5px 4px; font-size: 11px; white-space: nowrap; }
+    .cand-row button { flex: 1 1 0; padding: 5px 4px; font-size: 12px; white-space: nowrap; }
     button.is-active {
       border-color: var(--accent);
       color: var(--accent);
@@ -266,7 +271,7 @@
       border: 1px solid var(--border);
       border-radius: 4px;
       padding: 4px 8px;
-      font-size: 11px;
+      font-size: 12px;
       color: var(--muted);
       pointer-events: none;
     }
@@ -296,11 +301,81 @@
       gap: 10px;
     }
     #scrub { flex: 1; }
-    .mono { font-variant-numeric: tabular-nums; color: var(--text); font-size: 11px; }
-    .status-line { font-size: 11px; color: var(--muted); line-height: 1.45; word-break: break-word; }
+    .mono { font-variant-numeric: tabular-nums; color: var(--text); font-size: 12px; }
+    .status-line { font-size: 12px; color: var(--muted); line-height: 1.45; word-break: break-word; }
     .status-line.error { color: var(--danger); }
     .status-line.warning { color: var(--accent); }
-    #action-status { min-height: 1.35em; }
+    #action-status {
+      min-height: 1.35em;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 8px;
+      border-radius: 4px;
+      border-left: 3px solid transparent;
+      word-break: break-word;
+    }
+    #action-status.ok { border-left-color: var(--success); background: rgba(111, 207, 139, 0.10); color: var(--success); }
+    #action-status.busy { border-left-color: var(--accent); background: rgba(217, 160, 67, 0.10); color: var(--accent); }
+    #action-status.warning { border-left-color: var(--warn); background: rgba(240, 180, 41, 0.10); color: var(--warn); }
+    #action-status.error { border-left-color: var(--danger); background: rgba(224, 108, 117, 0.10); color: var(--danger); }
+    button.is-success {
+      border-color: var(--success);
+      background: rgba(111, 207, 139, 0.12);
+      color: var(--success);
+      font-weight: 600;
+    }
+    .dirty-badge {
+      align-self: flex-start;
+      font-size: 12px;
+      font-weight: 600;
+      color: #1a1408;
+      background: var(--warn);
+      border-radius: 999px;
+      padding: 2px 10px;
+      white-space: nowrap;
+    }
+    #toast-container {
+      position: absolute;
+      bottom: 44px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 40;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+      max-width: min(560px, 92%);
+    }
+    .toast {
+      pointer-events: auto;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 9px 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #232830;
+      color: var(--text);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 100%;
+    }
+    .toast.ok { border-color: var(--success); color: var(--success); }
+    .toast.info { border-color: var(--accent); }
+    .toast.warning { border-color: var(--warn); color: var(--warn); }
+    .toast.error { border-color: var(--danger); color: var(--danger); }
+    .toast.busy { border-color: var(--accent); color: var(--accent); }
+    .toast-close {
+      background: transparent;
+      border: none;
+      color: inherit;
+      font-size: 14px;
+      line-height: 1;
+      padding: 2px 4px;
+      cursor: pointer;
+    }
     .sidebar-sticky {
       position: sticky;
       top: 0;
@@ -334,6 +409,7 @@
       </nav>
 
       <div id="action-status" class="status-line"></div>
+      <span id="dirty-badge" class="dirty-badge hidden">● Ungespeichert</span>
       </div><!-- /.sidebar-sticky -->
 
       <section id="tab-source" class="tab-panel">
@@ -390,6 +466,7 @@
         </div>
         <button type="button" id="btn-run-segment" class="btn-block" disabled>Motiv freistellen</button>
         <div id="mask-candidates" class="cand-row"></div>
+        <button type="button" id="btn-delete-mask" class="btn-block" disabled>Maske & Hintergrund entfernen</button>
         <label class="row-inline"><span>Markierungsfarbe</span><select id="mask-tint-color"><option value="green">Grün</option><option value="magenta">Magenta</option></select></label>
         <details>
           <summary>Erweiterte Füll-Optionen</summary>
@@ -476,7 +553,7 @@
         <label><span class="row"><span>Abheben (Z)</span><span id="val-lift" class="mono"></span></span>
           <input id="cut-lift" type="range" min="0.00" max="0.22" step="0.005" value="0.09" />
         </label>
-        <label><span class="row"><span>Abdunklung außen</span><span id="dim-mode-hint" style="font-size: 11px; color: var(--muted);"></span><span id="val-dim" class="mono"></span></span>
+        <label><span class="row"><span>Abdunklung außen</span><span id="dim-mode-hint" style="font-size: 12px; color: var(--muted);"></span><span id="val-dim" class="mono"></span></span>
           <input id="dim-strength" type="range" min="0.00" max="0.80" step="0.02" value="0.46" />
         </label>
         <p class="control-help">Das Umfeld wird abgedunkelt, damit der herausgehobene Ausschnitt sichtbar bleibt.</p>
@@ -613,10 +690,11 @@
         </svg>
         <div class="hint">Ziehen: verschieben · Mausrad: zoomen · Tab 2: als Start/Ende übernehmen</div>
         <div id="vendor-error"></div>
+        <div id="toast-container" aria-live="polite" aria-atomic="true"></div>
       </div>
       <div class="transport">
         <button type="button" id="btn-play" class="primary">Play</button>
-        <label class="row-inline" style="font-size: 11px; color: var(--muted);">
+        <label class="row-inline" style="font-size: 12px; color: var(--muted);">
           <input id="loop" type="checkbox" checked /> Loop
         </label>
         <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" />

@@ -510,8 +510,10 @@ async def project_segment(
     if payload is None:
         payload = {}
 
-    points = payload.get("points")
-    box = payload.get("box")
+    # Leere Listen wie „nicht gesetzt" behandeln: das Frontend sendet bei einem
+    # reinen Box-Prompt points: [] mit, was der Worker ablehnt (-> 500).
+    points = payload.get("points") or None
+    box = payload.get("box") or None
     if points is None and box is None:
         raise HTTPException(status_code=400, detail="Mindestens 'points' oder 'box' erforderlich.")
 
@@ -661,6 +663,42 @@ async def project_mask_select(
     _atomic_write_json(project_dir / "project.json", meta)
 
     return {"mask_asset": "mask.png", "mask_selected": filename}
+
+
+@app.delete("/api/projects/{project_id}/mask")
+async def project_mask_delete(project_id: str) -> dict[str, Any]:
+    """Maske, Kandidaten und Inpaint-Hintergrund löschen (Zurücksetzen).
+
+    Entfernt flach im Projektordner: ``mask.png``, ``bg_clean.png`` sowie
+    alle Kandidaten, die gegen ``_MASK_CANDIDATE_RE`` (``mask_<n>.png``)
+    passen. In ``project.json`` werden die Keys ``mask``,
+    ``mask_candidates``, ``mask_selected`` und ``bg_clean`` aus ``assets``
+    entfernt (per ``.pop(..., None)`` – NICHT über ``_sanitize_asset_name``,
+    das für ``None`` den String ``"null"`` liefern würde). ``project.json``
+    wird atomar zurückgeschrieben.
+    """
+    project_dir = _project_dir(project_id)
+    meta = _read_project_json(project_dir)
+
+    deleted: list[str] = []
+    for name in ("mask.png", "bg_clean.png"):
+        path = project_dir / name
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            deleted.append(name)
+    for path in sorted(project_dir.glob("mask_*.png")):
+        if path.is_file() and _MASK_CANDIDATE_RE.match(path.name):
+            path.unlink(missing_ok=True)
+            deleted.append(path.name)
+
+    assets = meta.get("assets")
+    if isinstance(assets, dict):
+        for key in ("mask", "mask_candidates", "mask_selected", "bg_clean"):
+            assets.pop(key, None)
+        meta["assets"] = assets
+        _atomic_write_json(project_dir / "project.json", meta)
+
+    return {"deleted": deleted, "assets": meta.get("assets")}
 
 
 @app.post("/api/projects/{project_id}/inpaint")
