@@ -459,6 +459,7 @@
           <button type="button" data-tool="pos" disabled>+ Punkt</button>
           <button type="button" data-tool="neg" disabled>- Punkt</button>
           <button type="button" id="btn-clear-prompts" disabled>Leeren</button>
+          <button type="button" id="tool-vector" disabled>Pfad</button>
         </div>
         <div class="tool-row">
           <button type="button" id="btn-undo-point" disabled>Punkt zurück</button>
@@ -467,7 +468,24 @@
         <button type="button" id="btn-run-segment" class="btn-block" disabled>Motiv freistellen</button>
         <div id="mask-candidates" class="cand-row"></div>
         <button type="button" id="btn-delete-mask" class="btn-block" disabled>Maske & Hintergrund entfernen</button>
+        <div id="vector-controls" hidden>
+          <label><span class="row"><span>Ecken abrunden (px)</span><span id="vector-roundness-val" class="mono">0</span></span>
+            <input id="vector-roundness" type="range" min="0" max="100" step="1" value="0" />
+          </label>
+          <label class="row-inline"><span>Anwendung</span><select id="vector-mode"><option value="replace">Ersetzen</option><option value="add">Zur Maske hinzufügen</option><option value="subtract">Von Maske abziehen</option></select></label>
+          <div class="tool-row">
+            <button type="button" id="btn-vector-undo" disabled>Pfad-Punkt zurück</button>
+            <button type="button" id="btn-vector-clear" disabled>Pfad leeren</button>
+          </div>
+          <button type="button" id="btn-vector-apply" class="primary" disabled>Pfad als Maske übernehmen</button>
+          <p class="control-help">Klick: Punkt setzen · Ziehen: verschieben · Klick auf Kante: einfügen · Rechtsklick: löschen · Doppelklick: rund/spitz.</p>
+        </div>
         <label class="row-inline"><span>Markierungsfarbe</span><select id="mask-tint-color"><option value="green">Grün</option><option value="magenta">Magenta</option></select></label>
+        <label class="row-inline"><span>Ansicht</span><select id="mask-view-mode"><option value="both">Fläche + Kontur</option><option value="fill">Nur Fläche</option><option value="contour">Nur Kontur</option></select></label>
+        <label><span class="row"><span>Maske anpassen (px)</span><span id="mask-morph-val" class="mono">0</span></span>
+          <input id="mask-morph" type="range" min="-15" max="15" step="1" value="0" disabled />
+        </label>
+        <p class="control-help">Vergrößert (+) oder verkleinert (−) die Auswahl selbst. Danach „Hintergrund auffüllen“ neu starten.</p>
         <details>
           <summary>Erweiterte Füll-Optionen</summary>
           <p class="control-help">Diese Regler wirken erst beim Klick auf „Hintergrund auffüllen“ und ändern nur den Hintergrund, nicht das Motiv.</p>

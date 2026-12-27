@@ -275,17 +275,25 @@ const FG_FRAG = `
   }
 
   void main() {
-    // Weiche, anti-aliasierte Vordergrundkante: 5-Tap-Kreuzfilter über die
+    // Weiche, anti-aliasierte Vordergrundkante: 9-Tap-Gewichtsfilter über die
     // Maskentextur (Texelgröße wird von JS gesetzt), damit die binäre Maske
     // (hart 0/255) im 3D-View keine Treppenkanten erzeugt.
+    // Gewichte: Zentrum 0.28, 4 direkte Nachbarn je 0.12, 4 Diagonalen je
+    // 0.06 (Summe = 1.00).
     vec2 texel = max(uMaskTexelSize, vec2(0.0));
-    float m = texture2D(uMaskMap, vUv).r;
-    m += texture2D(uMaskMap, vUv + vec2(texel.x, 0.0)).r;
-    m += texture2D(uMaskMap, vUv - vec2(texel.x, 0.0)).r;
-    m += texture2D(uMaskMap, vUv + vec2(0.0, texel.y)).r;
-    m += texture2D(uMaskMap, vUv - vec2(0.0, texel.y)).r;
-    m *= 0.2;
-    float alpha = smoothstep(0.15, 0.85, m);
+    vec2 dx = vec2(texel.x, 0.0);
+    vec2 dy = vec2(0.0, texel.y);
+    vec2 dd = vec2(texel.x, texel.y);
+    float m = texture2D(uMaskMap, vUv).r * 0.28;
+    m += texture2D(uMaskMap, vUv + dx).r * 0.12;
+    m += texture2D(uMaskMap, vUv - dx).r * 0.12;
+    m += texture2D(uMaskMap, vUv + dy).r * 0.12;
+    m += texture2D(uMaskMap, vUv - dy).r * 0.12;
+    m += texture2D(uMaskMap, vUv + dd).r * 0.06;
+    m += texture2D(uMaskMap, vUv - dd).r * 0.06;
+    m += texture2D(uMaskMap, vUv + vec2(dd.x, -dd.y)).r * 0.06;
+    m += texture2D(uMaskMap, vUv + vec2(-dd.x, dd.y)).r * 0.06;
+    float alpha = smoothstep(0.18, 0.82, m);
     if (alpha < 0.02) discard;
     vec3 col = texture2D(uMap, vUv).rgb;
 
@@ -570,7 +578,7 @@ async function boot() {
     uniforms: {
       uMap: { value: null },
       uMaskMap: { value: null },
-      uMaskTexelSize: { value: new THREE.Vector2(1.0, 1.0) },
+      uMaskTexelSize: { value: new THREE.Vector2(1.0 / 1208, 1.0 / 680) },
       uDepthMap: { value: null },
       uIsParallax: { value: 0.0 },
       uParallaxStrength: { value: state.effects.parallaxStrength },
@@ -587,6 +595,12 @@ async function boot() {
   function setMaskTexture(newTex) {
     if (maskTex && maskTex !== newTex) maskTex.dispose();
     maskTex = newTex || null;
+    // Bei Maskenwechsel/Entfernen Vorschau-Cache leeren (siehe ensureInpaintPreviewCanvas).
+    selState.maskDistMap = null;
+    selState.maskSdf = null;
+    selState.liveMorphCanvas = null;
+    selState.inpaintPreviewCanvas = null;
+    selState.inpaintPreviewKey = '';
     mainMat.uniforms.uMaskMap.value = maskTex;
     fgMat.uniforms.uMaskMap.value = maskTex;
   }
@@ -901,6 +915,18 @@ async function boot() {
   if (tintSel) {
     tintSel.addEventListener('change', () => {
       maskTintColor = (tintSel.value === 'magenta') ? 'magenta' : 'green';
+      if (maskTex && maskTex.image) {
+        selState.maskTintCanvas = buildMaskTintCanvas(maskTex.image);
+      }
+      drawSelectOverlay();
+    });
+  }
+
+  // Ansicht der Masken-Vorschau umschalten (Fläche + Kontur / nur Fläche / nur Kontur)
+  const viewModeSel = el('mask-view-mode');
+  if (viewModeSel) {
+    viewModeSel.addEventListener('change', () => {
+      maskViewMode = viewModeSel.value;
       if (maskTex && maskTex.image) {
         selState.maskTintCanvas = buildMaskTintCanvas(maskTex.image);
       }
@@ -1319,6 +1345,7 @@ async function boot() {
   let aiJobRunning = false;
   let selectMode = false;
   let maskTintColor = 'green'; // Markierungsfarbe für die Masken-Vorschau ('green' | 'magenta')
+  let maskViewMode = 'both'; // Ansicht der Masken-Vorschau ('both' | 'fill' | 'contour')
   const selState = {
     tool: 'box',
     points: [],
@@ -1329,7 +1356,21 @@ async function boot() {
     workImg: null,
     workProjectId: null,
     maskTintCanvas: null,
+    maskDistMap: null,          // { w, h, data: Float32Array } – Distanztransform der Maske (Legacy)
+    maskSdf: null,              // { w, h, data: Float32Array } – Signed Distance Field (negativ=innen, positiv=außen)
+    liveMorphCanvas: null,      // Live-Vorschau beim Ziehen von #mask-morph
+    committedMorphDelta: 0,     // Morph-Delta der aktuell geladenen maskTex (Server-Ergebnis)
+    liveMorphDelta: 0,          // Morph-Delta während des Ziehens (noch nicht committet)
+    inpaintPreviewCanvas: null, // amber-orange/cyan Vorschau des Füllpuffers (dilate/feather)
+    inpaintPreviewKey: '',      // Cache-Key `${dilate}|${feather}|${shift}`
     lastScores: [],
+    // Vektorpfad-Tool (selbst gezeichnete Maske):
+    vectorPoints: [],            // [{ x, y, sharp }] in normalisierten Koordinaten 0..1
+    vectorRoundness: 24,         // Rundung in Canvas-Px (über drawRect auf Bildpx skaliert)
+    vectorMode: 'replace',       // 'replace' | 'add' | 'subtract'
+    vectorDragIndex: -1,         // Index des gerade gezogenen Ankerpunkts (-1 = keiner)
+    vectorHoverIndex: -1,        // Index des Ankerpunkts unter dem Mauszeiger (-1 = keiner)
+    vectorHoverEdge: -1,         // Index der Kante unter dem Mauszeiger (-1 = keine)
   };
 
   function updateSegmentControls() {
@@ -1368,12 +1409,53 @@ async function boot() {
       const hasCandidates = !!((state.assets && state.assets.mask_candidates) || []).length;
       delMaskBtn.disabled = !(canInteract && (hasMask || !!bgCleanTex || hasCandidates));
     }
+    // Morph-Slider nur bei aktiver Maske und Interaktion freischalten.
+    const morphSlider = el('mask-morph');
+    if (morphSlider) morphSlider.disabled = !(canInteract && hasMask);
     const dirtyHint = el('bg-dirty-hint');
     if (dirtyHint) dirtyHint.classList.toggle('hidden', !bgDirty);
     if (maskCandidatesEl) {
       for (const btn of maskCandidatesEl.querySelectorAll('button')) {
         btn.disabled = !canInteract;
       }
+    }
+    updateVectorControls(canInteract);
+  }
+
+  // ---------- Vektorpfad-Tool: UI-Sync ----------
+  // Hält Sichtbarkeit, aktive Klasse und Disabled-Zustände der Vektor-Regler
+  // konsistent. Wird von updateSegmentControls und den Vector-Handlern aufgerufen.
+  function updateVectorControls(canInteract) {
+    const hasInteract = (typeof canInteract === 'boolean')
+      ? canInteract
+      : (backendOnline && !!activeProjectId && !aiJobRunning && !isExporting);
+    const toolBtn = el('tool-vector');
+    if (toolBtn) {
+      toolBtn.disabled = !hasInteract;
+      toolBtn.classList.toggle('is-active', selState.tool === 'vector');
+    }
+    const controls = el('vector-controls');
+    if (controls) controls.hidden = !(selectMode && selState.tool === 'vector');
+    const roundSlider = el('vector-roundness');
+    if (roundSlider) {
+      roundSlider.value = String(selState.vectorRoundness);
+      roundSlider.disabled = !hasInteract;
+      const valEl = el('vector-roundness-val');
+      if (valEl) valEl.textContent = String(selState.vectorRoundness);
+    }
+    const modeSel = el('vector-mode');
+    if (modeSel) {
+      modeSel.value = selState.vectorMode;
+      modeSel.disabled = !hasInteract;
+    }
+    const undoBtn = el('btn-vector-undo');
+    if (undoBtn) undoBtn.disabled = !hasInteract || selState.vectorPoints.length === 0;
+    const clearBtn = el('btn-vector-clear');
+    if (clearBtn) clearBtn.disabled = !hasInteract || selState.vectorPoints.length === 0;
+    const applyBtn = el('btn-vector-apply');
+    if (applyBtn) {
+      applyBtn.disabled = !hasInteract || !activeProjectId || aiJobRunning
+        || selState.vectorPoints.length < 3;
     }
   }
 
@@ -1388,25 +1470,253 @@ async function boot() {
     cx.drawImage(img, 0, 0, mw, mh);
     const idata = cx.getImageData(0, 0, mw, mh);
     const d = idata.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const v = d[i];
-      if (v > 20) {
-        if (maskTintColor === 'magenta') {
-          d[i] = 235;
-          d[i + 1] = 50;
-          d[i + 2] = 180;
-        } else {
-          d[i] = 40;
-          d[i + 1] = 225;
-          d[i + 2] = 90;
+    // Grauwert pro Pixel einmalig einlesen (R-Kanal der Maske).
+    const vals = new Uint8Array(mw * mh);
+    for (let p = 0, i = 0; p < vals.length; p++, i += 4) {
+      vals[p] = d[i];
+    }
+    const isMagenta = maskTintColor === 'magenta';
+    const cr = isMagenta ? 235 : 40;
+    const cg = isMagenta ? 50 : 225;
+    const cb = isMagenta ? 180 : 90;
+    const wantContour = maskViewMode === 'contour' || maskViewMode === 'both';
+    const wantFill = maskViewMode === 'fill' || maskViewMode === 'both';
+    for (let y = 0; y < mh; y++) {
+      for (let x = 0; x < mw; x++) {
+        const p = y * mw + x;
+        const i = p * 4;
+        const val = vals[p];
+        // Konturpixel: val > 127 und am Bildrand oder mit mindestens einem
+        // Nachbarn <= 127 (8er-Nachbarschaft) → sichtbare ~1–2-px-Linie.
+        let isContour = false;
+        if (val > 127) {
+          if (x === 0 || y === 0 || x === mw - 1 || y === mh - 1) {
+            isContour = true;
+          } else {
+            outer:
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                if (vals[p + dy * mw + dx] <= 127) {
+                  isContour = true;
+                  break outer;
+                }
+              }
+            }
+          }
         }
-        d[i + 3] = Math.round((v / 255) * 120);
-      } else {
-        d[i + 3] = 0;
+        if (isContour && wantContour) {
+          d[i] = cr;
+          d[i + 1] = cg;
+          d[i + 2] = cb;
+          d[i + 3] = 255;
+        } else if (!isContour && val > 20 && wantFill) {
+          d[i] = cr;
+          d[i + 1] = cg;
+          d[i + 2] = cb;
+          d[i + 3] = Math.round((val / 255) * 110);
+        } else {
+          d[i + 3] = 0;
+        }
       }
     }
     cx.putImageData(idata, 0, 0);
     return c;
+  }
+
+  // Signed Distance Field via 2-Pass-Chamfer-Distanztransformation (Gewichte 1
+  // orthogonal, SQRT2 diagonal) in O(w*h):
+  //   sdf[i] = distOut[i] - distIn[i]  (negativ = innerhalb der Maske, positiv = außen)
+  // WICHTIG: Masken-Pixel werden über den R-Kanal erkannt (konsistent zu
+  // buildMaskTintCanvas), NICHT über Alpha – serverseitige Masken sind oft
+  // deckend (Alpha ≡ 255), dann wäre jeder Pixel „Maske“ und die Vorschau
+ // blieb komplett leer.
+  function buildMaskDistMap(img) {
+    const mw = img.naturalWidth || img.width;
+    const mh = img.naturalHeight || img.height;
+    if (!mw || !mh) return null;
+    const c = document.createElement('canvas');
+    c.width = mw;
+    c.height = mh;
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(img, 0, 0, mw, mh);
+    const src = cx.getImageData(0, 0, mw, mh).data;
+    const N = mw * mh;
+    const INF = 1e9;
+    const SQRT2 = Math.SQRT2;
+    // seed[p]=1 → Distanzstartpixel (Distanz 0); seed[p]=0 → infinity.
+    function chamfer(seed) {
+      const dist = new Float32Array(N);
+      for (let p = 0; p < N; p++) dist[p] = seed[p] ? 0 : INF;
+      // Vorwärts-Pass
+      for (let y = 0; y < mh; y++) {
+        for (let x = 0; x < mw; x++) {
+          const p = y * mw + x;
+          let v = dist[p];
+          if (x > 0) v = Math.min(v, dist[p - 1] + 1);
+          if (y > 0) {
+            v = Math.min(v, dist[p - mw] + 1);
+            if (x > 0) v = Math.min(v, dist[p - mw - 1] + SQRT2);
+            if (x < mw - 1) v = Math.min(v, dist[p - mw + 1] + SQRT2);
+          }
+          dist[p] = v;
+        }
+      }
+      // Rückwärts-Pass
+      for (let y = mh - 1; y >= 0; y--) {
+        for (let x = mw - 1; x >= 0; x--) {
+          const p = y * mw + x;
+          let v = dist[p];
+          if (x < mw - 1) v = Math.min(v, dist[p + 1] + 1);
+          if (y < mh - 1) {
+            v = Math.min(v, dist[p + mw] + 1);
+            if (x < mw - 1) v = Math.min(v, dist[p + mw + 1] + SQRT2);
+            if (x > 0) v = Math.min(v, dist[p + mw - 1] + SQRT2);
+          }
+          dist[p] = v;
+        }
+      }
+      return dist;
+    }
+    // distOut: Abstand jedes Hintergrunds-Pixels zur nächsten Maskenkante (innen 0).
+    const isMask = new Uint8Array(N);
+    for (let p = 0, i = 0; p < N; p++, i += 4) isMask[p] = src[i] > 127 ? 1 : 0;
+    const distOut = chamfer(isMask);
+    // distIn: Abstand jedes Masken-Pixels zur nächsten Hintergrundkante (außen 0).
+    const isBg = new Uint8Array(N);
+    for (let p = 0; p < N; p++) isBg[p] = isMask[p] ? 0 : 1;
+    const distIn = chamfer(isBg);
+    const sdf = new Float32Array(N);
+    for (let p = 0; p < N; p++) sdf[p] = distOut[p] - distIn[p];
+    return { w: mw, h: mh, data: sdf };
+  }
+
+  // Kontrastreiche Live-Vorschau des Füllpuffers (dilate/feather), relativ zur
+  // aktuell verschobenen Maskenkante (shift = liveMorphDelta - committedMorphDelta).
+  // Baut das Signed Distance Field (selState.maskSdf) lazy einmalig pro Maske und
+  // den Vorschau-Canvas nur bei Key-Wechsel.
+  function ensureInpaintPreviewCanvas(dilatePx, featherPx, shift) {
+    if (!maskTex || !maskTex.image) return null;
+    if (!selState.maskSdf) selState.maskSdf = buildMaskDistMap(maskTex.image);
+    const key = `${dilatePx}|${featherPx}|${shift}`;
+    if (selState.inpaintPreviewKey !== key) {
+      selState.inpaintPreviewKey = key;
+      selState.inpaintPreviewCanvas = null;
+    }
+    if (selState.inpaintPreviewCanvas) return selState.inpaintPreviewCanvas;
+    const map = selState.maskSdf;
+    if (!map) return null;
+    const { w, h, data } = map;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const cx = c.getContext('2d');
+    const idata = cx.createImageData(w, h);
+    const out = idata.data;
+    // Effiziente Distanz relativ zur (ggf. live verschobenen) Kante:
+    // d = max(0, sdf - shift); 0 = innerhalb der (virtuellen) Maske.
+    for (let p = 0, i = 0; p < data.length; p++, i += 4) {
+      const d = Math.max(0, data[p] - shift);
+      let r = 0, g = 0, b = 0, alpha = 0;
+      if (dilatePx > 0 && d > 0 && d <= dilatePx) {
+        // Füllbereich: deutliches Amber-Orange, gut sichtbar auf Sandstein UND Himmel.
+        r = 255; g = 190; b = 0; alpha = 115;
+        // Direkter Außenrand der Dilatations-Zone: durchgehende, deckende Linie.
+        const x = p % w;
+        const y = (p - x) / w;
+        const isEdge = (x === 0 || y === 0 || x === w - 1 || y === h - 1)
+          || data[p - 1] - shift > dilatePx || data[p + 1] - shift > dilatePx
+          || data[p - w] - shift > dilatePx || data[p + w] - shift > dilatePx;
+        if (isEdge) alpha = 255;
+      } else if (featherPx > 0 && d > dilatePx && d <= dilatePx + featherPx) {
+        // Weichzeichnungs-Übergang: helles Gold, quadratisch von 135 auf 0.
+        const t = (d - dilatePx) / featherPx;
+        r = 255; g = 225; b = 90;
+        alpha = Math.round(135 * (1 - t) * (1 - t));
+      }
+      // Dunkler 1-px-Außenhalo direkt hinter der Dilatations-Linie (auf hellem
+      // wie dunklem Foto sichtbar), falls nicht schon vom Feather gedeckt.
+      if ((alpha === 0 || alpha < 166)) {
+        const x = p % w;
+        const y = (p - x) / w;
+        const touchesDilate = (data[p - 1] - shift <= dilatePx)
+          || (data[p + 1] - shift <= dilatePx)
+          || (data[p - w] - shift <= dilatePx)
+          || (data[p + w] - shift <= dilatePx);
+        if (touchesDilate && d > dilatePx) {
+          r = 0; g = 0; b = 0; alpha = Math.max(alpha, 166);
+        }
+      }
+      if (alpha > 0) {
+        out[i] = r;
+        out[i + 1] = g;
+        out[i + 2] = b;
+        out[i + 3] = alpha;
+      }
+    }
+    cx.putImageData(idata, 0, 0);
+    selState.inpaintPreviewCanvas = c;
+    return c;
+  }
+
+  // Live-Maske beim Ziehen von #mask-morph: Pixels mit sdf <= shift gelten als
+  // Maske; Kontur = Maskenpixel am Rand oder mit ≥1 8er-Nachbarn sdf > shift.
+  function renderLiveMorphPreview(shift) {
+    if (!maskTex || !maskTex.image) { selState.liveMorphCanvas = null; return; }
+    if (!selState.maskSdf) selState.maskSdf = buildMaskDistMap(maskTex.image);
+    const map = selState.maskSdf;
+    if (!map) { selState.liveMorphCanvas = null; return; }
+    const { w, h, data } = map;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const cx = c.getContext('2d');
+    const idata = cx.createImageData(w, h);
+    const out = idata.data;
+    const isMagenta = maskTintColor === 'magenta';
+    const cr = isMagenta ? 235 : 40;
+    const cg = isMagenta ? 50 : 225;
+    const cb = isMagenta ? 180 : 90;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        const i = p * 4;
+        if (data[p] <= shift) {
+          // Konturprüfung (8er-Nachbarschaft oder Bildrand).
+          let isContour = (x === 0 || y === 0 || x === w - 1 || y === h - 1);
+          if (!isContour) {
+            outer:
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (dx === 0 && dy === 0) continue;
+                if (data[p + dy * w + dx] > shift) {
+                  isContour = true;
+                  break outer;
+                }
+              }
+            }
+          }
+          out[i] = cr;
+          out[i + 1] = cg;
+          out[i + 2] = cb;
+          out[i + 3] = isContour ? 255 : 140;
+        }
+      }
+    }
+    cx.putImageData(idata, 0, 0);
+    selState.liveMorphCanvas = c;
+  }
+
+  let liveMorphRafPending = false;
+  function scheduleLiveMorphPreview() {
+    if (liveMorphRafPending) return;
+    liveMorphRafPending = true;
+    requestAnimationFrame(() => {
+      liveMorphRafPending = false;
+      if (!selectMode) return;
+      renderLiveMorphPreview((selState.liveMorphDelta || 0) - (selState.committedMorphDelta || 0));
+      drawSelectOverlay();
+    });
   }
 
   function renderMaskCandidates() {
@@ -1465,8 +1775,34 @@ async function boot() {
     selState.drawRect = { dx, dy, dw, dh, iw, ih };
 
     ctx.drawImage(img, dx, dy, dw, dh);
-    if (selState.maskTintCanvas) {
-      ctx.drawImage(selState.maskTintCanvas, dx, dy, dw, dh);
+    // Kontrastreiche Vorschau des Füllpuffers (dilate/feather), relativ zur aktuell
+    // (ggf. live morph-verschobenen) Maskenkante. Liegt UNTER der Masken-Tönung,
+    // damit diese obenauf bleibt. Robuster Fallback: fehlt das <details>-Element
+    // (Strukturänderung), wird trotzdem gezeichnet statt still abzubrechen.
+    const dilateEl = el('inpaint-dilate');
+    const featherEl = el('inpaint-feather');
+    const advDetails = dilateEl && dilateEl.closest('details');
+    const advOpen = advDetails ? advDetails.open : true;
+    const dilatePx = dilateEl ? (parseInt(dilateEl.value, 10) || 0) : 0;
+    const featherPx = featherEl ? (parseInt(featherEl.value, 10) || 0) : 0;
+    const morphShift = (selState.liveMorphDelta || 0) - (selState.committedMorphDelta || 0);
+    if (advOpen && maskTex && maskTex.image && (dilatePx > 0 || featherPx > 0)) {
+      const prev = ensureInpaintPreviewCanvas(dilatePx, featherPx, morphShift);
+      if (prev) ctx.drawImage(prev, dx, dy, dw, dh);
+    }
+    if (morphShift !== 0 && selState.liveMorphCanvas) {
+      // Live-Morph: Die verschobene Vorschau ERSETZT die statische Tönung,
+      // sonst bliebe beim Schrumpfen (negatives shift) die alte, größere
+      // Maskenfläche als Geist darunter stehen.
+      ctx.drawImage(selState.liveMorphCanvas, dx, dy, dw, dh);
+    } else {
+      if (selState.maskTintCanvas) {
+        ctx.drawImage(selState.maskTintCanvas, dx, dy, dw, dh);
+      }
+      // Live-Morph-Vorschau (während des Ziehens auf #mask-morph) obenauf.
+      if (selState.liveMorphCanvas) {
+        ctx.drawImage(selState.liveMorphCanvas, dx, dy, dw, dh);
+      }
     }
 
     const activeBox = (selState.dragStart && selState.dragCurrent && selState.tool === 'box')
@@ -1510,13 +1846,21 @@ async function boot() {
       ctx.fillText(label === 1 ? '+' : '−', sx, sy + 0.5);
     }
 
+    if (selState.tool === 'vector') {
+      drawVectorPath(ctx, dx, dy, dw, dh, iw, ih);
+    }
+
     ctx.save();
     ctx.font = '12px sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const boxTxt = selState.box ? ' · Box' : '';
-    const mainTxt = `Rahmen locker bis zur Boden-/Wasserkante ziehen · ${selState.points.length} Pkt.${boxTxt}`;
-    const hintTxt = ' · Korrektur: +/− oder Rechtsklick';
+    const mainTxt = selState.tool === 'vector'
+      ? `Pfad: Klick = Punkt · Kante klicken = einfügen · Doppelklick = rund/spitz · ${selState.vectorPoints.length} Pkt.`
+      : `Rahmen locker bis zur Boden-/Wasserkante ziehen · ${selState.points.length} Pkt.${boxTxt}`;
+    const hintTxt = selState.tool === 'vector'
+      ? ' · Rechtsklick = Punkt löschen'
+      : ' · Korrektur: +/− oder Rechtsklick';
     // Hinweis nur anhängen, wenn genug Breite im Overlay ist
     let headTxt = mainTxt;
     if (ctx.measureText(mainTxt + hintTxt).width + 20 <= cw) headTxt = mainTxt + hintTxt;
@@ -1526,6 +1870,298 @@ async function boot() {
     ctx.fillStyle = '#e6eaf0';
     ctx.fillText(headTxt, 20, 22);
     ctx.restore();
+  }
+
+  // ---------- Vektorpfad-Zeichnung ----------
+  // Zeichnet den selbst gezeichneten Pfad mit derselben Fillet-Logik wie das
+  // Backend (quadratische Eckenrundung): pro Eckpunkt werden Ein-/Austrittspunkte
+  // A/B berechnet und über quadraticCurveTo verbunden. Geschlossener Polygon-Flächen-
+  // füllzug mit hellblauer Kontur plus Ankerpunkt-Marker.
+  function drawVectorPath(ctx, dx, dy, dw, dh, iw, ih) {
+    const pts = selState.vectorPoints;
+    if (!pts.length) return;
+    const P = pts.map((p) => ({ x: dx + p.x * dw, y: dy + p.y * dh }));
+    ctx.save();
+    if (P.length >= 3) {
+      const scale = dw / iw;
+      const radCanvas = selState.vectorRoundness * scale;
+      const n = P.length;
+      const A = new Array(n);
+      const B = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const cur = P[i];
+        const prev = P[(i - 1 + n) % n];
+        const next = P[(i + 1) % n];
+        const v1x = prev.x - cur.x, v1y = prev.y - cur.y;
+        const v2x = next.x - cur.x, v2y = next.y - cur.y;
+        const l1 = Math.hypot(v1x, v1y);
+        const l2 = Math.hypot(v2x, v2y);
+        // Fillet-Radius gedeckelt durch halbe Kantenlängen (wie im Backend).
+        const d = Math.min(radCanvas, 0.48 * l1, 0.48 * l2);
+        A[i] = l1 > 1e-6
+          ? { x: cur.x + (v1x / l1) * d, y: cur.y + (v1y / l1) * d }
+          : { x: cur.x, y: cur.y };
+        B[i] = l2 > 1e-6
+          ? { x: cur.x + (v2x / l2) * d, y: cur.y + (v2y / l2) * d }
+          : { x: cur.x, y: cur.y };
+      }
+      ctx.beginPath();
+      ctx.moveTo(A[0].x, A[0].y);
+      for (let i = 0; i < n; i++) {
+        ctx.quadraticCurveTo(P[i].x, P[i].y, B[i].x, B[i].y);
+        const nextA = A[(i + 1) % n];
+        ctx.lineTo(nextA.x, nextA.y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    } else if (P.length === 2) {
+      ctx.beginPath();
+      ctx.moveTo(P[0].x, P[0].y);
+      ctx.lineTo(P[1].x, P[1].y);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
+    // Hover-Kante: kleiner Marker im Mittelpunkt als Einfüge-Hinweis.
+    if (selState.vectorHoverEdge >= 0 && selState.vectorHoverEdge < P.length) {
+      const a = P[selState.vectorHoverEdge];
+      const b = P[(selState.vectorHoverEdge + 1) % P.length];
+      ctx.beginPath();
+      ctx.arc((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 4, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
+      ctx.fill();
+    }
+    // Ankerpunkte: rund = Kreis (weiß/#0ea5e9), spitz = Raute (#fbbf24).
+    for (let i = 0; i < P.length; i++) {
+      const p = P[i];
+      const hovered = i === selState.vectorHoverIndex;
+      ctx.beginPath();
+      if (p.sharp) {
+        const s = hovered ? 8 : 6;
+        ctx.moveTo(p.x, p.y - s);
+        ctx.lineTo(p.x + s, p.y);
+        ctx.lineTo(p.x, p.y + s);
+        ctx.lineTo(p.x - s, p.y);
+        ctx.closePath();
+        ctx.fillStyle = '#fbbf24';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(12,14,17,0.85)';
+        ctx.stroke();
+      } else {
+        ctx.arc(p.x, p.y, hovered ? 7 : 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#0ea5e9';
+        ctx.stroke();
+      }
+      // Erster Punkt: dezenter Außenring als Start-Markierung.
+      if (i === 0) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, (p.sharp ? 8 : 5) + 5, 0, Math.PI * 2);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // ---------- Vektorpfad-Hit-Tests (Koordinaten in Canvas-Px) ----------
+  function clientToOverlayPx(clientX, clientY) {
+    if (!selectOverlayEl) return null;
+    const rect = selectOverlayEl.getBoundingClientRect();
+    return [clientX - rect.left, clientY - rect.top];
+  }
+
+  // Abstand (px) von (cx, cy) zum Segment a–b.
+  function distToSegmentPx(cx, cy, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay;
+    const wx = cx - ax, wy = cy - ay;
+    const len2 = vx * vx + vy * vy;
+    let t = 0;
+    if (len2 > 1e-9) t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / len2));
+    return Math.hypot(cx - (ax + t * vx), cy - (ay + t * vy));
+  }
+
+  // Index des nächsten Ankerpunkts zu (cx, cy) oder -1 (Trefferradius hitPx).
+  function findVectorPointAt(cx, cy, hitPx) {
+    const dr = selState.drawRect;
+    if (!dr || selState.vectorPoints.length === 0) return -1;
+    let best = -1;
+    let bestD = hitPx;
+    for (let i = 0; i < selState.vectorPoints.length; i++) {
+      const p = selState.vectorPoints[i];
+      const d = Math.hypot(cx - (dr.dx + p.x * dr.dw), cy - (dr.dy + p.y * dr.dh));
+      if (d <= bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  // Index der nächsten Kante zu (cx, cy) oder -1. Kante i läuft von Punkt i
+  // nach Punkt (i+1) mod n (die letzte Kante schließt an Punkt 0 an).
+  function findVectorEdgeAt(cx, cy, hitPx) {
+    const dr = selState.drawRect;
+    if (!dr || selState.vectorPoints.length < 2) return -1;
+    const pts = selState.vectorPoints;
+    const n = pts.length;
+    let best = -1;
+    let bestD = hitPx;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      const d = distToSegmentPx(
+        cx, cy,
+        dr.dx + a.x * dr.dw, dr.dy + a.y * dr.dh,
+        dr.dx + b.x * dr.dw, dr.dy + b.y * dr.dh
+      );
+      if (d <= bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  // ---------- Vektorpfad-Interaktion ----------
+  function handleVectorPointerDown(e) {
+    if (e.button !== 0 && e.button !== 2) return;
+    const c = clientToOverlayPx(e.clientX, e.clientY);
+    if (!c) return;
+    if (e.button === 2) {
+      // Rechtsklick: nächstgelegenem Ankerpunkt löschen.
+      const idx = findVectorPointAt(c[0], c[1], 14);
+      if (idx >= 0) {
+        selState.vectorPoints.splice(idx, 1);
+        selState.vectorDragIndex = -1;
+        selState.vectorHoverIndex = -1;
+        selState.vectorHoverEdge = -1;
+        drawSelectOverlay();
+        updateVectorControls();
+      }
+      return;
+    }
+    const pointIdx = findVectorPointAt(c[0], c[1], 11);
+    if (pointIdx >= 0) {
+      // Vorhandenen Ankerpunkt verschieben.
+      selState.vectorDragIndex = pointIdx;
+      try { selectOverlayEl.setPointerCapture(e.pointerId); } catch (_) { /* optional */ }
+      drawSelectOverlay();
+      updateVectorControls();
+      return;
+    }
+    const edgeIdx = findVectorEdgeAt(c[0], c[1], 8);
+    if (edgeIdx >= 0) {
+      // Kantenklick: neuen Ankerpunkt in der Kantenmitte einfügen.
+      const a = selState.vectorPoints[edgeIdx];
+      const b = selState.vectorPoints[(edgeIdx + 1) % selState.vectorPoints.length];
+      selState.vectorPoints.splice(edgeIdx + 1, 0, {
+        x: (a.x + b.x) * 0.5,
+        y: (a.y + b.y) * 0.5,
+        sharp: false,
+      });
+    } else {
+      // Freie Fläche: neuen Ankerpunkt anhängen (normalisiert 0..1).
+      const dr = selState.drawRect;
+      if (dr) {
+        selState.vectorPoints.push({
+          x: Math.max(0, Math.min(1, (c[0] - dr.dx) / dr.dw)),
+          y: Math.max(0, Math.min(1, (c[1] - dr.dy) / dr.dh)),
+          sharp: false,
+        });
+      }
+    }
+    drawSelectOverlay();
+    updateVectorControls();
+  }
+
+  function handleVectorPointerMove(e) {
+    const c = clientToOverlayPx(e.clientX, e.clientY);
+    if (!c) return;
+    const dr = selState.drawRect;
+    if (selState.vectorDragIndex >= 0 && dr) {
+      const p = selState.vectorPoints[selState.vectorDragIndex];
+      if (p) {
+        p.x = Math.max(0, Math.min(1, (c[0] - dr.dx) / dr.dw));
+        p.y = Math.max(0, Math.min(1, (c[1] - dr.dy) / dr.dh));
+        drawSelectOverlay();
+      }
+      selectOverlayEl.style.cursor = 'grabbing';
+      return;
+    }
+    // Hover-Feedback: Punkt → grab, Kante → copy, frei → crosshair.
+    const pointIdx = findVectorPointAt(c[0], c[1], 11);
+    const edgeIdx = pointIdx >= 0 ? -1 : findVectorEdgeAt(c[0], c[1], 8);
+    if (pointIdx !== selState.vectorHoverIndex || edgeIdx !== selState.vectorHoverEdge) {
+      selState.vectorHoverIndex = pointIdx;
+      selState.vectorHoverEdge = edgeIdx;
+      drawSelectOverlay();
+    }
+    selectOverlayEl.style.cursor = pointIdx >= 0 ? 'grab' : (edgeIdx >= 0 ? 'copy' : 'crosshair');
+  }
+
+  // Gespeicherten Vektorpfad aus project.vector_mask in den Live-Zustand holen.
+  function loadVectorMaskFromProject(project) {
+    const vm = project ? project.vector_mask : null;
+    selState.vectorPoints = [];
+    selState.vectorRoundness = 24;
+    selState.vectorMode = 'replace';
+    if (vm && Array.isArray(vm.points)) {
+      selState.vectorPoints = vm.points
+        .filter((p) => p && typeof p.x === 'number' && typeof p.y === 'number')
+        .map((p) => ({ x: p.x, y: p.y, sharp: !!p.sharp }));
+      if (typeof vm.roundness === 'number' && vm.roundness >= 0) {
+        selState.vectorRoundness = vm.roundness;
+      }
+      if (vm.mode === 'add' || vm.mode === 'subtract') selState.vectorMode = vm.mode;
+    }
+    updateVectorControls();
+  }
+
+  // Vektorpfad an das Backend als Maske senden und Ergebnis übernehmen.
+  async function applyVectorMask() {
+    const pid = activeProjectId;
+    if (!pid || aiJobRunning || selState.vectorPoints.length < 3) return;
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus('Vektorpfad wird als Maske berechnet …', 'busy');
+    try {
+      const res = await withBusyButton(el('btn-vector-apply'), 'Berechne Vektor-Maske …', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/mask/vector`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            points: selState.vectorPoints,
+            roundness: selState.vectorRoundness,
+            mode: selState.vectorMode,
+          }),
+        })
+      );
+      if (activeProjectId !== pid) return;
+      const newMaskTex = await loadServerTexture(serverFileUrl(pid, 'mask.png'));
+      if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
+      setMaskTexture(newMaskTex);
+      selState.maskTintCanvas = null;
+      resetMaskMorphUi();
+      // Neue Maske passt nicht mehr zum alten Hintergrund
+      lastInpaintedMask = null;
+      if (bgCleanTex) bgDirty = true;
+      state.assets.mask = 'mask.png';
+      delete state.assets.mask_selected;
+      state.vector_mask = res.vector_mask || null;
+      updateSegmentControls();
+      drawSelectOverlay();
+      setActionStatus('Pfad als Maske übernommen. Hintergrund bei Bedarf neu auffüllen.', 'ok');
+      showToast('Pfad als Maske übernommen. Hintergrund bei Bedarf neu auffüllen.', 'ok');
+    } catch (err) {
+      setActionStatus('Vektor-Maske fehlgeschlagen: ' + err.message, 'error');
+      showToast('Vektor-Maske fehlgeschlagen: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
   }
 
   function clientToWorkPx(clientX, clientY) {
@@ -1590,7 +2226,10 @@ async function boot() {
 
   function resetSelectionState() {
     selectMode = false;
-    if (selectOverlayEl) selectOverlayEl.classList.add('hidden');
+    if (selectOverlayEl) {
+      selectOverlayEl.classList.add('hidden');
+      selectOverlayEl.style.cursor = '';
+    }
     selState.points = [];
     selState.box = null;
     selState.dragStart = null;
@@ -1600,6 +2239,12 @@ async function boot() {
     selState.workProjectId = null;
     selState.maskTintCanvas = null;
     selState.lastScores = [];
+    selState.vectorPoints = [];
+    selState.vectorRoundness = 24;
+    selState.vectorMode = 'replace';
+    selState.vectorDragIndex = -1;
+    selState.vectorHoverIndex = -1;
+    selState.vectorHoverEdge = -1;
     renderMaskCandidates();
     updateSegmentControls();
   }
@@ -1629,6 +2274,7 @@ async function boot() {
       );
       if (activeProjectId !== pid) return;
       selState.lastScores = Array.isArray(res.scores) ? res.scores : [];
+      resetMaskMorphUi();
       const proj = await apiJson(`/api/projects/${encodeURIComponent(pid)}`);
       if (proj && proj.assets) {
         state.assets = Object.assign({}, state.assets, proj.assets);
@@ -1683,6 +2329,7 @@ async function boot() {
       setMaskTexture(newMaskTex);
       selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
       renderMaskCandidates();
+      resetMaskMorphUi();
       drawSelectOverlay();
       const inpaintHint = bgCleanTex ? ' Für ein passendes Loch im Hintergrund ggf. „Hintergrund füllen“ neu starten.' : '';
       setActionStatus(`Vorschlag ${idx + 1} ist jetzt aktiv.${inpaintHint}`, 'ok');
@@ -1690,6 +2337,69 @@ async function boot() {
     } catch (err) {
       setActionStatus('Vorschlag konnte nicht übernommen werden: ' + err.message, 'error');
       showToast('Vorschlag konnte nicht übernommen werden: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
+  // Setzt die Morph-Anzeige auf Null (neue Freistellung, Kandidatenwechsel, Maske gelöscht, Projektwechsel).
+  function resetMaskMorphUi() {
+    const morphSlider = el('mask-morph');
+    const morphVal = el('mask-morph-val');
+    if (morphSlider) morphSlider.value = '0';
+    if (morphVal) morphVal.textContent = '0';
+    selState.committedMorphDelta = 0;
+    selState.liveMorphDelta = 0;
+    selState.liveMorphCanvas = null;
+  }
+
+  async function applyMaskMorph(deltaPx) {
+    if (!activeProjectId || aiJobRunning) return;
+    const pid = activeProjectId;
+    const sign = deltaPx > 0 ? `+${deltaPx}` : String(deltaPx);
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus(`Maske wird angepasst (${sign} px) …`, 'busy');
+    try {
+      await apiJson(`/api/projects/${encodeURIComponent(pid)}/mask/morph`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ delta_px: deltaPx }),
+      });
+      if (activeProjectId !== pid) return;
+      // serverFileUrl hängt selbst einen Cache-Buster (?t=…) an → frische Maske ohne Cache-Probleme.
+      const newMaskTex = await loadServerTexture(serverFileUrl(pid, state.assets.mask || 'mask.png'));
+      if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
+      setMaskTexture(newMaskTex);
+      selState.maskTintCanvas = null;
+      selState.maskDistMap = null;
+      selState.maskSdf = null;
+      selState.liveMorphCanvas = null;
+      selState.inpaintPreviewCanvas = null;
+      selState.inpaintPreviewKey = '';
+      // Server liefert das exakte Ergebnis → Delta committen, damit der nächste
+      // Relativ-Shift (liveMorphDelta - committedMorphDelta) nicht doppelt wirkt.
+      selState.committedMorphDelta = deltaPx;
+      selState.liveMorphDelta = deltaPx;
+      lastInpaintedMask = null;
+      if (bgCleanTex) bgDirty = true; // Geister-Loch-Schutz greift sofort
+      if (selectMode) drawSelectOverlay();
+      updateSegmentControls();
+      setActionStatus(`Maske angepasst (${sign} px). Hintergrund bei Bedarf neu auffüllen. (${timeStampHHMM()})`, 'ok');
+      showToast(`Maske angepasst (${sign} px). Hintergrund bei Bedarf neu auffüllen.`, 'ok');
+    } catch (err) {
+      setActionStatus('Maske konnte nicht angepasst werden: ' + err.message, 'error');
+      showToast('Maske konnte nicht angepasst werden: ' + err.message, 'error');
+      // Slider auf den letzten bestätigten Zustand zurücksetzen und neu zeichnen.
+      selState.liveMorphDelta = selState.committedMorphDelta;
+      selState.liveMorphCanvas = null;
+      const morphSlider = el('mask-morph');
+      const morphVal = el('mask-morph-val');
+      if (morphSlider) morphSlider.value = String(selState.committedMorphDelta);
+      if (morphVal) morphVal.textContent = selState.committedMorphDelta > 0
+        ? `+${selState.committedMorphDelta}` : String(selState.committedMorphDelta);
+      if (selectMode) drawSelectOverlay();
     } finally {
       aiJobRunning = false;
       updateSegmentControls();
@@ -1766,8 +2476,14 @@ async function boot() {
         state.assets.bg_clean = null;
       }
       selState.maskTintCanvas = null;
+      selState.maskDistMap = null;
+      selState.maskSdf = null;
+      selState.liveMorphCanvas = null;
+      selState.inpaintPreviewCanvas = null;
+      selState.inpaintPreviewKey = '';
       selState.lastScores = [];
       renderMaskCandidates();
+      resetMaskMorphUi();
       if (selectMode) drawSelectOverlay();
       updateSegmentControls();
       setActionStatus(`Maske und Hintergrund entfernt. (${timeStampHHMM()})`, 'ok');
@@ -2038,10 +2754,12 @@ async function boot() {
       projectDirty = false;
       updateDirtyUi();
       resetSelectionState();
+      loadVectorMaskFromProject(project);
       if (newMaskTex && newMaskTex.image) {
         selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
       }
       renderMaskCandidates();
+      resetMaskMorphUi();
       setActionStatus(`Projekt „${project.name || projectId}“ geladen (${timeStampHHMM()}).`, 'ok');
       if (!silent) showToast(`Projekt „${project.name || projectId}“ geladen.`, 'ok', 2500);
     } catch (err) {
@@ -2223,8 +2941,24 @@ async function boot() {
   for (const btn of selToolBtns) {
     btn.addEventListener('click', () => {
       selState.tool = btn.dataset.tool || 'box';
+      if (selectOverlayEl) selectOverlayEl.style.cursor = '';
       updateSegmentControls();
     });
+  }
+  // Vektorpfad-Tool-Button (hat kein data-tool-Attribut, daher eigener Listener):
+  // schaltet auf 'vector' um; updateVectorControls blendet #vector-controls ein.
+  {
+    const vectorToolBtn = el('tool-vector');
+    if (vectorToolBtn) {
+      vectorToolBtn.addEventListener('click', () => {
+        selState.tool = 'vector';
+        selState.vectorHoverIndex = -1;
+        selState.vectorHoverEdge = -1;
+        if (selectOverlayEl) selectOverlayEl.style.cursor = '';
+        updateSegmentControls();
+        drawSelectOverlay();
+      });
+    }
   }
   el('btn-clear-prompts').addEventListener('click', () => {
     selState.points = [];
@@ -2251,19 +2985,113 @@ async function boot() {
   el('btn-run-segment').addEventListener('click', runSegmentJob);
   el('btn-run-inpaint').addEventListener('click', runInpaintJob);
   el('btn-delete-mask').addEventListener('click', deleteMaskFromServer);
+  // ---------- Vektorpfad-Tool: Regler/Buttons ----------
+  {
+    const roundSlider = el('vector-roundness');
+    if (roundSlider) {
+      roundSlider.addEventListener('input', (e) => {
+        selState.vectorRoundness = parseInt(e.target.value, 10) || 0;
+        const valEl = el('vector-roundness-val');
+        if (valEl) valEl.textContent = String(selState.vectorRoundness);
+        drawSelectOverlay();
+      });
+    }
+    const modeSel = el('vector-mode');
+    if (modeSel) {
+      modeSel.addEventListener('change', (e) => {
+        const v = e.target.value;
+        selState.vectorMode = (v === 'add' || v === 'subtract') ? v : 'replace';
+        updateVectorControls();
+      });
+    }
+    const undoBtn = el('btn-vector-undo');
+    if (undoBtn) {
+      undoBtn.addEventListener('click', () => {
+        if (selState.vectorPoints.length === 0) return;
+        selState.vectorPoints.pop();
+        selState.vectorDragIndex = -1;
+        selState.vectorHoverIndex = -1;
+        selState.vectorHoverEdge = -1;
+        drawSelectOverlay();
+        updateVectorControls();
+      });
+    }
+    const clearBtn = el('btn-vector-clear');
+    if (clearBtn) {
+      clearBtn.addEventListener('click', () => {
+        selState.vectorPoints = [];
+        selState.vectorDragIndex = -1;
+        selState.vectorHoverIndex = -1;
+        selState.vectorHoverEdge = -1;
+        drawSelectOverlay();
+        updateVectorControls();
+      });
+    }
+    const applyBtn = el('btn-vector-apply');
+    if (applyBtn) {
+      applyBtn.addEventListener('click', () => applyVectorMask());
+    }
+  }
+  // RAF-gedrosselte Neuzeichnung der Overlay-Vorschau beim Ziehen der Slider.
+  let inpaintPreviewRafPending = false;
+  function scheduleInpaintPreviewRedraw() {
+    if (inpaintPreviewRafPending) return;
+    inpaintPreviewRafPending = true;
+    requestAnimationFrame(() => {
+      inpaintPreviewRafPending = false;
+      if (selectMode) drawSelectOverlay();
+    });
+  }
   el('inpaint-dilate').addEventListener('input', (e) => {
     el('val-dilate').textContent = e.target.value;
+    scheduleInpaintPreviewRedraw();
   });
   el('inpaint-feather').addEventListener('input', (e) => {
     el('val-feather').textContent = e.target.value;
+    scheduleInpaintPreviewRedraw();
   });
+  // Masken-Morph: Live-Vorschau beim Ziehen (input, ohne API-Request!), Request
+  // erst beim Loslassen (change). shift bleibt relativ zur geladenen maskTex.
+  {
+    const morphSlider = el('mask-morph');
+    if (morphSlider) {
+      morphSlider.addEventListener('input', (e) => {
+        const v = parseInt(e.target.value, 10) || 0;
+        const morphVal = el('mask-morph-val');
+        if (morphVal) morphVal.textContent = v > 0 ? `+${v}` : String(v);
+        selState.liveMorphDelta = v;
+        scheduleLiveMorphPreview();
+      });
+      morphSlider.addEventListener('change', (e) => {
+        applyMaskMorph(parseInt(e.target.value, 10) || 0);
+      });
+    }
+  }
+  // Auf-/Zuklappen von „Erweiterte Füll-Optionen“: Vorschau sofort zeigen/verbergen.
+  {
+    const dilateSlider = el('inpaint-dilate');
+    const advDetails = dilateSlider && dilateSlider.closest('details');
+    if (advDetails) {
+      advDetails.addEventListener('toggle', () => {
+        if (selectMode) drawSelectOverlay();
+      });
+    }
+  }
 
   if (selectOverlayEl) {
-    selectOverlayEl.addEventListener('contextmenu', (e) => e.preventDefault());
+    selectOverlayEl.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      // Vektor-Tool: Rechtsklick löscht den nächstgelegenen Ankerpunkt
+      // (Löschung passiert zusätzlich in handleVectorPointerDown bei button===2).
+    });
     selectOverlayEl.addEventListener('pointerdown', (e) => {
       if (!selectMode || !selState.workImg || aiJobRunning) return;
       const pt = clientToWorkPx(e.clientX, e.clientY);
       if (!pt) return;
+      if (selState.tool === 'vector') {
+        handleVectorPointerDown(e);
+        return;
+      }
       if (e.button === 2) {
         selState.points.push([pt[0], pt[1], 0]);
         drawSelectOverlay();
@@ -2283,6 +3111,10 @@ async function boot() {
       }
     });
     selectOverlayEl.addEventListener('pointermove', (e) => {
+      if (selState.tool === 'vector') {
+        handleVectorPointerMove(e);
+        return;
+      }
       if (!selState.dragStart) return;
       const pt = clientToWorkPx(e.clientX, e.clientY);
       if (!pt) return;
@@ -2303,8 +3135,36 @@ async function boot() {
       drawSelectOverlay();
       updateSegmentControls();
     };
-    selectOverlayEl.addEventListener('pointerup', finishBoxDrag);
-    selectOverlayEl.addEventListener('pointercancel', finishBoxDrag);
+    const finishVectorDrag = () => {
+      if (selState.vectorDragIndex < 0) return;
+      selState.vectorDragIndex = -1;
+      if (selectOverlayEl) selectOverlayEl.style.cursor = '';
+      drawSelectOverlay();
+      updateVectorControls();
+    };
+    selectOverlayEl.addEventListener('pointerup', () => { finishVectorDrag(); finishBoxDrag(); });
+    selectOverlayEl.addEventListener('pointercancel', () => { finishVectorDrag(); finishBoxDrag(); });
+    selectOverlayEl.addEventListener('pointerleave', () => {
+      if (selState.tool === 'vector'
+        && (selState.vectorHoverIndex >= 0 || selState.vectorHoverEdge >= 0)) {
+        selState.vectorHoverIndex = -1;
+        selState.vectorHoverEdge = -1;
+        if (selectOverlayEl) selectOverlayEl.style.cursor = '';
+        drawSelectOverlay();
+      }
+    });
+    // Doppelklick auf Ankerpunkt: rund ↔ spitz umschalten.
+    selectOverlayEl.addEventListener('dblclick', (e) => {
+      if (!selectMode || selState.tool !== 'vector') return;
+      const c = clientToOverlayPx(e.clientX, e.clientY);
+      if (!c) return;
+      const idx = findVectorPointAt(c[0], c[1], 14);
+      if (idx >= 0) {
+        const p = selState.vectorPoints[idx];
+        p.sharp = !p.sharp;
+        drawSelectOverlay();
+      }
+    });
     window.addEventListener('resize', () => {
       if (selectMode) drawSelectOverlay();
     });
@@ -2573,14 +3433,12 @@ async function boot() {
       if (splitActive) {
         fgMat.uniforms.uMap.value = baseTex;
         fgMat.uniforms.uMaskMap.value = maskTex;
-        // Texelgröße der Maskentextur für den 5-Tap-Kreuzfilter in FG_FRAG
-        // (kein WebGL2-textureSize() – explizit aus der Bildgröße setzen).
-        if (maskTex.image && maskTex.image.width && maskTex.image.height) {
-          fgMat.uniforms.uMaskTexelSize.value.set(
-            1.0 / maskTex.image.width,
-            1.0 / maskTex.image.height
-          );
-        }
+        // Texelgröße der Maskentextur für den 9-Tap-Filter in FG_FRAG
+        // (kein WebGL2-textureSize() – explizit aus der Bildgröße setzen,
+        // Fallback auf typische SAM-Maskengröße 1208×680).
+        const mw = (maskTex.image && (maskTex.image.naturalWidth || maskTex.image.width)) || 1208;
+        const mh = (maskTex.image && (maskTex.image.naturalHeight || maskTex.image.height)) || 680;
+        fgMat.uniforms.uMaskTexelSize.value.set(1.0 / mw, 1.0 / mh);
         fgMat.uniforms.uDepthMap.value = depthTex;
         fgMat.uniforms.uIsParallax.value = mainMat.uniforms.uIsParallax.value;
         fgMat.uniforms.uParallaxStrength.value = mainMat.uniforms.uParallaxStrength.value;

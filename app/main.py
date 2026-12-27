@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import mimetypes
 import os
 import re
@@ -388,6 +389,12 @@ def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     # ID darf nicht überschrieben werden.
     payload.pop("id", None)
 
+    # Vorhandenen Vektor-Masken-Entwurf nie versehentlich überschreiben:
+    # nur validierte vector_mask-Payloads übernehmen, sonst den aktuellen
+    # (bereits in project.json gespeicherten) Entwurf per Deep-Merge behalten.
+    if "vector_mask" in payload and not _is_valid_vector_mask(payload["vector_mask"]):
+        payload.pop("vector_mask", None)
+
     updated = _deep_merge(current, payload)
     _atomic_write_json(project_dir / "project.json", updated)
     return updated
@@ -665,23 +672,300 @@ async def project_mask_select(
     return {"mask_asset": "mask.png", "mask_selected": filename}
 
 
+def _rasterize_vector_mask(
+    points: list[dict[str, Any]], width: int, height: int, roundness: float
+) -> Any:
+    """Vektor-Polygon (normalisierte Punkte 0..1) in eine uint8-Maske rasterisieren.
+
+    2x-Supersampling gegen Treppeneffekte. Abgerundete Ecken über eine
+    quadratische Bézier-Kurve (Kontrollpunkt = Polygon-Ecke P); Punkte mit
+    ``sharp=True`` (oder ``roundness <= 0``) bleiben hart. Liefert uint8
+    (0..255) in exakt ``(width, height)`` – passend zur ``work.png``-Größe.
+    """
+    import cv2
+    import numpy as np
+
+    scale = 2
+    canvas = np.zeros((height * scale, width * scale), dtype=np.uint8)
+
+    n = len(points)
+    out: list[list[float]] = []
+    for i, p in enumerate(points):
+        px = float(p["x"]) * width * scale
+        py = float(p["y"]) * height * scale
+        rad = max(0.0, float(roundness)) * scale
+        if bool(p.get("sharp", False)) or rad <= 0 or n < 3:
+            out.append([px, py])
+            continue
+
+        prev = points[(i - 1) % n]
+        nxt = points[(i + 1) % n]
+        v1 = (
+            float(prev["x"]) * width * scale - px,
+            float(prev["y"]) * height * scale - py,
+        )
+        v2 = (
+            float(nxt["x"]) * width * scale - px,
+            float(nxt["y"]) * height * scale - py,
+        )
+        l1 = math.hypot(v1[0], v1[1])
+        l2 = math.hypot(v2[0], v2[1])
+        if l1 < 1e-6 or l2 < 1e-6:
+            out.append([px, py])
+            continue
+
+        d = min(rad, 0.48 * l1, 0.48 * l2)
+        p1 = (px + (v1[0] / l1) * d, py + (v1[1] / l1) * d)
+        p2 = (px + (v2[0] / l2) * d, py + (v2[1] / l2) * d)
+
+        # Quadratische Bézier-Kurve p1 -> P -> p2 abtasten.
+        steps = max(6, min(28, int(math.ceil(d / 2.0))))
+        for s in range(steps + 1):
+            t = s / steps
+            u = 1 - t
+            out.append([
+                u * u * p1[0] + 2 * u * t * px + t * t * p2[0],
+                u * u * p1[1] + 2 * u * t * py + t * t * p2[1],
+            ])
+
+    if len(out) >= 3:
+        cv2.fillPoly(canvas, [np.round(np.asarray(out)).astype(np.int32)], 255)
+
+    return cv2.resize(canvas, (width, height), interpolation=cv2.INTER_AREA)
+
+
+def _is_valid_vector_mask(vm: Any) -> bool:
+    """Prüft ein ``vector_mask``-Objekt (Top-Level-Feld in project.json).
+
+    Wird im ``PUT /api/projects/{id}`` genutzt, damit ein vorhandener
+    Vektor-Masken-Entwurf nie versehentlich durch ungültige Frontend-Daten
+    überschrieben wird.
+    """
+    if not isinstance(vm, dict):
+        return False
+    pts = vm.get("points")
+    if not isinstance(pts, list) or not (3 <= len(pts) <= 500):
+        return False
+    for p in pts:
+        if not isinstance(p, dict):
+            return False
+        x, y = p.get("x"), p.get("y")
+        if isinstance(x, bool) or isinstance(y, bool):
+            return False
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            return False
+        if not (math.isfinite(float(x)) and math.isfinite(float(y))):
+            return False
+    r = vm.get("roundness", 0)
+    if isinstance(r, bool) or not isinstance(r, (int, float)):
+        return False
+    if not math.isfinite(float(r)):
+        return False
+    mode = vm.get("mode", "replace")
+    if mode not in ("replace", "add", "subtract"):
+        return False
+    return True
+
+
+@app.post("/api/projects/{project_id}/mask/vector")
+def project_vector_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Vektor-Maske aus stützenden Punkten rasterisieren (replace/add/subtract).
+
+    Payload: ``points`` (3..500 × ``{x, y, sharp?}``, normalisiert 0..1),
+    ``roundness`` (0..100), ``mode`` (``replace`` | ``add`` | ``subtract``).
+    Ergebnis wird atomar als ``mask.png`` UND ``mask_base.png`` geschrieben;
+    der Entwurf bleibt als Top-Level-Feld ``vector_mask`` in project.json
+    erhalten (nicht in ``assets``).
+    """
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Ungültiger Payload.")
+
+    raw_points = payload.get("points")
+    if not isinstance(raw_points, list) or not (3 <= len(raw_points) <= 500):
+        raise HTTPException(
+            status_code=400, detail="'points' muss eine Liste mit 3..500 Punkten sein."
+        )
+
+    clean_points: list[dict[str, Any]] = []
+    for p in raw_points:
+        if not isinstance(p, dict):
+            raise HTTPException(status_code=400, detail="Jeder Punkt muss ein Objekt sein.")
+        x, y = p.get("x"), p.get("y")
+        for v in (x, y):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise HTTPException(
+                    status_code=400, detail="'x' und 'y' müssen Zahlen sein."
+                )
+            if not math.isfinite(float(v)):
+                raise HTTPException(
+                    status_code=400, detail="'x' und 'y' müssen endliche Zahlen sein."
+                )
+        clean_points.append({
+            "x": min(1.0, max(0.0, float(x))),
+            "y": min(1.0, max(0.0, float(y))),
+            "sharp": bool(p.get("sharp", False)),
+        })
+
+    roundness = payload.get("roundness", 0)
+    if isinstance(roundness, bool) or not isinstance(roundness, (int, float)):
+        raise HTTPException(status_code=400, detail="'roundness' muss eine Zahl sein.")
+    roundness = float(roundness)
+    if not math.isfinite(roundness) or roundness < 0 or roundness > 100:
+        raise HTTPException(
+            status_code=400, detail="'roundness' muss zwischen 0 und 100 liegen."
+        )
+
+    mode = payload.get("mode", "replace")
+    if mode not in ("replace", "add", "subtract"):
+        raise HTTPException(
+            status_code=400, detail="'mode' muss 'replace', 'add' oder 'subtract' sein."
+        )
+
+    project_dir = _project_dir(project_id)
+    data = _read_project_json(project_dir)
+    assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+
+    import cv2
+    import numpy as np
+
+    work_name = assets.get("work")
+    if not isinstance(work_name, str) or not work_name:
+        work_name = "work.png"
+    work_path = project_dir / work_name
+    if not work_path.is_file():
+        raise HTTPException(status_code=404, detail="Referenzbild 'work' fehlt.")
+    ref = cv2.imread(str(work_path), cv2.IMREAD_GRAYSCALE)
+    if ref is None:
+        raise HTTPException(status_code=404, detail="Referenzbild 'work' unlesbar.")
+    h, w = ref.shape[:2]
+
+    vec_mask = _rasterize_vector_mask(clean_points, w, h, roundness)
+
+    if mode in ("add", "subtract"):
+        mask_path = project_dir / "mask.png"
+        if mask_path.is_file():
+            existing = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+            if existing is None:
+                existing = np.zeros((h, w), dtype=np.uint8)
+            if existing.shape[:2] != (h, w):
+                existing = cv2.resize(existing, (w, h), interpolation=cv2.INTER_LINEAR)
+        else:
+            existing = np.zeros((h, w), dtype=np.uint8)
+        if mode == "add":
+            out = np.maximum(existing, vec_mask)
+        else:
+            out = np.minimum(existing, 255 - vec_mask)
+    else:
+        out = vec_mask
+
+    ok, encoded = cv2.imencode(".png", out)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
+    tmp_path = project_dir / "mask.png.tmp"
+    tmp_path.write_bytes(encoded.tobytes())
+    os.replace(tmp_path, project_dir / "mask.png")
+    tmp_base = project_dir / "mask_base.png.tmp"
+    tmp_base.write_bytes(encoded.tobytes())
+    os.replace(tmp_base, project_dir / "mask_base.png")
+
+    assets["mask"] = "mask.png"
+    assets.pop("mask_selected", None)
+    data["assets"] = assets
+    data["vector_mask"] = {"points": clean_points, "roundness": roundness, "mode": mode}
+    _atomic_write_json(project_dir / "project.json", data)
+
+    return {
+        "mask": "mask.png",
+        "mode": mode,
+        "coverage": round(float((out > 127).mean()), 4),
+        "vector_mask": data["vector_mask"],
+    }
+
+
+@app.post("/api/projects/{project_id}/mask/morph")
+def morph_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Maske nicht-destruktiv aus mask_selected (oder mask.png) erweitern/erodieren."""
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Ungültiger Payload.")
+    delta_px = payload.get("delta_px")
+    if isinstance(delta_px, bool) or not isinstance(delta_px, int):
+        raise HTTPException(status_code=400, detail="'delta_px' muss eine ganze Zahl sein.")
+    if delta_px < -20 or delta_px > 20:
+        raise HTTPException(status_code=400, detail="'delta_px' muss zwischen -20 und 20 liegen.")
+
+    project_dir = _project_dir(project_id)
+    data = _read_project_json(project_dir)
+    assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+
+    src_path: Path | None = None
+    selected = assets.get("mask_selected")
+    if isinstance(selected, str) and _MASK_CANDIDATE_RE.match(selected):
+        cand_path = project_dir / selected
+        if cand_path.is_file():
+            src_path = cand_path
+    if src_path is None:
+        base_path = project_dir / "mask_base.png"
+        if base_path.is_file():
+            src_path = base_path
+    if src_path is None:
+        fallback = project_dir / "mask.png"
+        if fallback.is_file():
+            src_path = fallback
+    if src_path is None:
+        raise HTTPException(status_code=404, detail="Keine Maske zum Anpassen vorhanden.")
+
+    import cv2
+    import numpy as np
+
+    raw = cv2.imread(str(src_path), cv2.IMREAD_GRAYSCALE)
+    if raw is None:
+        raise HTTPException(status_code=500, detail="Maske konnte nicht gelesen werden.")
+    binary = (raw > 127).astype(np.uint8) * 255
+
+    if delta_px > 0:
+        k = 2 * delta_px + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        out = cv2.dilate(binary, kernel, iterations=1)
+    elif delta_px < 0:
+        k = 2 * abs(delta_px) + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        out = cv2.erode(binary, kernel, iterations=1)
+    else:
+        out = binary
+
+    ok, encoded = cv2.imencode(".png", out)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
+    tmp_path = project_dir / "mask.png.tmp"
+    tmp_path.write_bytes(encoded.tobytes())
+    os.replace(tmp_path, project_dir / "mask.png")
+
+    assets["mask"] = "mask.png"
+    data["assets"] = assets
+    _atomic_write_json(project_dir / "project.json", data)
+
+    coverage = round(float((out > 127).mean()), 4)
+    return {"delta_px": delta_px, "mask": "mask.png", "coverage": coverage}
+
+
 @app.delete("/api/projects/{project_id}/mask")
 async def project_mask_delete(project_id: str) -> dict[str, Any]:
     """Maske, Kandidaten und Inpaint-Hintergrund löschen (Zurücksetzen).
 
-    Entfernt flach im Projektordner: ``mask.png``, ``bg_clean.png`` sowie
-    alle Kandidaten, die gegen ``_MASK_CANDIDATE_RE`` (``mask_<n>.png``)
-    passen. In ``project.json`` werden die Keys ``mask``,
+    Entfernt flach im Projektordner: ``mask.png``, ``mask_base.png``,
+    ``bg_clean.png`` sowie alle Kandidaten, die gegen ``_MASK_CANDIDATE_RE``
+    (``mask_<n>.png``) passen. In ``project.json`` werden die Keys ``mask``,
     ``mask_candidates``, ``mask_selected`` und ``bg_clean`` aus ``assets``
     entfernt (per ``.pop(..., None)`` – NICHT über ``_sanitize_asset_name``,
-    das für ``None`` den String ``"null"`` liefern würde). ``project.json``
-    wird atomar zurückgeschrieben.
+    das für ``None`` den String ``"null"`` liefern würde). Der Vektor-Masken-
+    Entwurf ``vector_mask`` (Top-Level-Feld) bleibt als Entwurf erhalten.
+    ``project.json`` wird atomar zurückgeschrieben.
     """
     project_dir = _project_dir(project_id)
     meta = _read_project_json(project_dir)
 
     deleted: list[str] = []
-    for name in ("mask.png", "bg_clean.png"):
+    for name in ("mask.png", "mask_base.png", "bg_clean.png"):
         path = project_dir / name
         if path.is_file():
             path.unlink(missing_ok=True)
