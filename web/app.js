@@ -486,24 +486,25 @@ async function boot() {
     },
     effects: {
       highlightEnabled: true,
-      parallaxStrength: 0.11,
-      edgeGuard: 0.05,
+      // Abgestimmter Doku-Standard (synchron zu app/main.py)
+      parallaxStrength: 0.065,
+      edgeGuard: 0.06,
       depthCurve: 0.0,
       layerSplitEnabled: true,
-      fgLift: 0.03,
-      bgFillDepth: 0.15,
-      dofAmount: 0.014,
+      fgLift: 0.02,
+      bgFillDepth: 0.12,
+      dofAmount: 0.018,
       dimStrength: 0.46,
-      grainAmount: 0.05,
-      vignetteAmount: 0.26,
+      grainAmount: 0.02,
+      vignetteAmount: 0.22,
       highlightAlways: false,
       handheld: true,
     },
     keyframes: {
-      // Schräger 3D-Überflug (entspricht Preset "siegel"): seitlicher Winkelwechsel
-      // statt frontalem Zoom – das abgehobene Siegel gleitet sichtbar über dem Papier.
-      start: { pos: [-0.45, -0.46, 1.85], target: [0.05, -0.05, 0.0], fov: 36 },
-      end: { pos: [0.72, -0.10, 1.25], target: [0.36, -0.24, 0.04], fov: 32 },
+      // Abgestimmter Doku-Standard (synchron zu app/main.py): ruhiger
+      // frontaler Push-in mit leichtem seitlichem Winkelwechsel.
+      start: { pos: [-0.06, 0.01, 1.54], target: [0.0, 0.0, 0.0], fov: 34 },
+      end: { pos: [0.06, -0.01, 1.40], target: [0.0, 0.0, 0.0], fov: 33 },
     },
   };
 
@@ -766,9 +767,18 @@ async function boot() {
       state.mode = 'photo_parallax';
       state.cutout.enabled = false;
       state.effects.highlightEnabled = false;
+      // Abgestimmter Doku-Standard (synchron zu app/main.py)
+      state.effects.parallaxStrength = 0.065;
+      state.effects.edgeGuard = 0.06;
+      state.effects.fgLift = 0.02;
+      state.effects.bgFillDepth = 0.12;
+      state.effects.dofAmount = 0.018;
+      state.effects.grainAmount = 0.02;
+      state.effects.vignetteAmount = 0.22;
+      state.effects.handheld = true;
       state.keyframes = {
-        start: { pos: [-0.14, 0.04, 2.15], target: [0.0, 0.0, 0.0], fov: 35 },
-        end: { pos: [0.12, -0.02, 1.56], target: [0.04, 0.0, 0.0], fov: 33 },
+        start: { pos: [-0.06, 0.01, 1.54], target: [0.0, 0.0, 0.0], fov: 34 },
+        end: { pos: [0.06, -0.01, 1.40], target: [0.0, 0.0, 0.0], fov: 33 },
       };
     }
     liveCam.manualOverride = false;

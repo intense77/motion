@@ -78,17 +78,19 @@ _DEFAULT_CUTOUT: dict[str, Any] = {
 }
 _DEFAULT_EFFECTS: dict[str, Any] = {
     "highlightEnabled": True,
-    "parallaxStrength": 0.11,
-    "edgeGuard": 0.05,
-    "dofAmount": 0.014,
+    "parallaxStrength": 0.065,
+    "edgeGuard": 0.06,
+    "fgLift": 0.02,
+    "bgFillDepth": 0.12,
+    "dofAmount": 0.018,
     "dimStrength": 0.46,
-    "grainAmount": 0.018,
-    "vignetteAmount": 0.26,
+    "grainAmount": 0.02,
+    "vignetteAmount": 0.22,
     "handheld": True,
 }
 _DEFAULT_KEYFRAMES: dict[str, Any] = {
-    "start": {"pos": [-0.28, -0.34, 2.35], "target": [0.0, 0.0, 0.0], "fov": 34},
-    "end": {"pos": [0.34, -0.22, 1.38], "target": [0.36, -0.22, 0.06], "fov": 32},
+    "start": {"pos": [-0.06, 0.01, 1.54], "target": [0.0, 0.0, 0.0], "fov": 34},
+    "end": {"pos": [0.06, -0.01, 1.40], "target": [0.0, 0.0, 0.0], "fov": 33},
 }
 
 

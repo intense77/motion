@@ -533,7 +533,7 @@
           <div class="btn-grid-3">
             <button type="button" data-preset="archivar" title="Ruhiger, weiter Blick, der langsam auf das Dokument zufährt.">Archivar</button>
             <button type="button" data-preset="siegel" title="Fährt direkt auf Siegel/Highlight zu und bleibt dort.">Siegel-Fokus</button>
-            <button type="button" data-preset="pushin" title="Dynamischer Push-In mit starker Annäherung.">Push-In</button>
+            <button type="button" data-preset="pushin" title="Ruhige Dokumentar-Kamerafahrt mit sanftem Push-In und dezenter Tiefe.">Doku-Fahrt</button>
           </div>
           <p class="control-help">Presets setzen Kamera-Fahrplan und Look auf einen abgestimmten Zustand zurück.</p>
         </fieldset>
@@ -580,10 +580,10 @@
       <fieldset id="panel-parallax" class="hidden">
         <legend>2.5D-Tiefe</legend>
         <label><span class="row"><span>3D-Bewegungsstärke</span><span id="val-px" class="mono"></span></span>
-          <input id="parallax-strength" type="range" min="0.00" max="0.22" step="0.005" value="0.11" />
+          <input id="parallax-strength" type="range" min="0.00" max="0.22" step="0.005" value="0.065" />
         </label>
         <label><span class="row"><span>Randschutz</span><span id="val-eg" class="mono"></span></span>
-          <input id="edge-guard" type="range" min="0.01" max="0.16" step="0.005" value="0.05" />
+          <input id="edge-guard" type="range" min="0.01" max="0.16" step="0.005" value="0.06" />
         </label>
         <label><span class="row"><span>Vordergrund betonen</span><span id="val-dc" class="mono"></span></span>
           <input id="depth-curve" type="range" min="0.00" max="1.00" step="0.05" value="0.00" />
@@ -592,10 +592,10 @@
           <input id="layer-split-enabled" type="checkbox" checked /> Vordergrund als eigene Ebene abheben
         </label>
         <label><span class="row"><span>Abstand nach vorn</span><span id="val-fglift" class="mono"></span></span>
-          <input id="fg-lift" type="range" min="0.00" max="0.15" step="0.005" value="0.03" />
+          <input id="fg-lift" type="range" min="0.00" max="0.15" step="0.005" value="0.02" />
         </label>
         <label><span class="row"><span>Hintergrundtiefe (hinter dem Motiv)</span><span id="val-bgfill" class="mono"></span></span>
-          <input id="bg-fill-depth" type="range" min="0.00" max="1.00" step="0.02" value="0.15" />
+          <input id="bg-fill-depth" type="range" min="0.00" max="1.00" step="0.02" value="0.12" />
         </label>
       </fieldset>
 
@@ -619,15 +619,15 @@
         <fieldset>
           <legend>Optik &amp; Look</legend>
           <label><span class="row"><span>Schärfentiefe (DoF)</span><span id="val-dof" class="mono"></span></span>
-            <input id="dof-amount" type="range" min="0.000" max="0.035" step="0.001" value="0.014" />
+            <input id="dof-amount" type="range" min="0.000" max="0.035" step="0.001" value="0.018" />
           </label>
           <p class="control-help">Weicher Unschärfe-Hof um das scharfe Zentrum – wie bei einer Nahaufnahme.</p>
           <label><span class="row"><span>Filmkorn</span><span id="val-grain" class="mono"></span></span>
-            <input id="grain-amount" type="range" min="0.000" max="0.250" step="0.005" value="0.050" />
+            <input id="grain-amount" type="range" min="0.000" max="0.250" step="0.005" value="0.020" />
           </label>
           <p class="control-help">Feines Korn wie auf altem Filmmaterial.</p>
           <label><span class="row"><span>Vignette</span><span id="val-vig" class="mono"></span></span>
-            <input id="vignette-amount" type="range" min="0.00" max="0.65" step="0.02" value="0.26" />
+            <input id="vignette-amount" type="range" min="0.00" max="0.65" step="0.02" value="0.22" />
           </label>
           <p class="control-help">Ecken werden dunkler – lenkt den Blick zur Bildmitte.</p>
           <label class="row-inline">
