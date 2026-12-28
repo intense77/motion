@@ -1,5 +1,7 @@
 // docu-motion – Offline-Stage (Three.js ES-Modul ohne externe Addons/CDNs)
 
+import { createVectorPathsController } from './vector-paths.js';
+
 const errorBox = document.getElementById('vendor-error');
 
 function showVendorError(err) {
@@ -1374,14 +1376,21 @@ async function boot() {
     inpaintPreviewCanvas: null, // amber-orange/cyan Vorschau des Füllpuffers (dilate/feather)
     inpaintPreviewKey: '',      // Cache-Key `${dilate}|${feather}|${shift}`
     lastScores: [],
-    // Vektorpfad-Tool (selbst gezeichnete Maske):
-    vectorPoints: [],            // [{ x, y, sharp }] in normalisierten Koordinaten 0..1
-    vectorRoundness: 24,         // Rundung in Canvas-Px (über drawRect auf Bildpx skaliert)
-    vectorMode: 'replace',       // 'replace' | 'add' | 'subtract'
-    vectorDragIndex: -1,         // Index des gerade gezogenen Ankerpunkts (-1 = keiner)
-    vectorHoverIndex: -1,        // Index des Ankerpunkts unter dem Mauszeiger (-1 = keiner)
-    vectorHoverEdge: -1,         // Index der Kante unter dem Mauszeiger (-1 = keine)
   };
+
+  // Vektorpfad-Controller (Multi-Pfad, siehe web/vector-paths.js). Der gesamte
+  // Vektor-Zustand (Pfade, Drag/Hover, Rundung, Modus) lebt im Controller;
+  // app.js delegiert Zeichen-, Hit-Test- und Listener-Aufrufe nur an ihn.
+  const vectorPaths = createVectorPathsController({
+    el,
+    getDrawRect: () => selState.drawRect,
+    getCanInteract: () => backendOnline && !!activeProjectId && !aiJobRunning && !isExporting,
+    isActiveTool: () => selectMode && selState.tool === 'vector',
+    clientToWorkPx,
+    redraw: () => drawSelectOverlay(),
+    getOverlayCanvas: () => selectOverlayEl,
+    onStatus: (msg, kind) => setActionStatus(msg, kind),
+  });
 
   function updateSegmentControls() {
     const canInteract = backendOnline && !!activeProjectId && !aiJobRunning && !isExporting;
@@ -1446,27 +1455,9 @@ async function boot() {
     }
     const controls = el('vector-controls');
     if (controls) controls.hidden = !(selectMode && selState.tool === 'vector');
-    const roundSlider = el('vector-roundness');
-    if (roundSlider) {
-      roundSlider.value = String(selState.vectorRoundness);
-      roundSlider.disabled = !hasInteract;
-      const valEl = el('vector-roundness-val');
-      if (valEl) valEl.textContent = String(selState.vectorRoundness);
-    }
-    const modeSel = el('vector-mode');
-    if (modeSel) {
-      modeSel.value = selState.vectorMode;
-      modeSel.disabled = !hasInteract;
-    }
-    const undoBtn = el('btn-vector-undo');
-    if (undoBtn) undoBtn.disabled = !hasInteract || selState.vectorPoints.length === 0;
-    const clearBtn = el('btn-vector-clear');
-    if (clearBtn) clearBtn.disabled = !hasInteract || selState.vectorPoints.length === 0;
-    const applyBtn = el('btn-vector-apply');
-    if (applyBtn) {
-      applyBtn.disabled = !hasInteract || !activeProjectId || aiJobRunning
-        || selState.vectorPoints.length < 3;
-    }
+    // Pfad-Liste, Rundungs-Slider, Modus-Auswahl sowie Undo-/Clear-/Apply-
+    // Buttons werden vom Controller synchronisiert.
+    vectorPaths.renderControls();
   }
 
   function buildMaskTintCanvas(img) {
@@ -1857,7 +1848,7 @@ async function boot() {
     }
 
     if (selState.tool === 'vector') {
-      drawVectorPath(ctx, dx, dy, dw, dh, iw, ih);
+      vectorPaths.drawOverlay(ctx, selState.drawRect);
     }
 
     ctx.save();
@@ -1866,10 +1857,10 @@ async function boot() {
     ctx.textBaseline = 'middle';
     const boxTxt = selState.box ? ' · Box' : '';
     const mainTxt = selState.tool === 'vector'
-      ? `Pfad: Klick = Punkt · Kante klicken = einfügen · Doppelklick = rund/spitz · ${selState.vectorPoints.length} Pkt.`
+      ? vectorPaths.getHintText()
       : `Rahmen locker bis zur Boden-/Wasserkante ziehen · ${selState.points.length} Pkt.${boxTxt}`;
     const hintTxt = selState.tool === 'vector'
-      ? ' · Rechtsklick = Punkt löschen'
+      ? '' // getHintText() enthält den Rechtsklick-Hinweis bereits
       : ' · Korrektur: +/− oder Rechtsklick';
     // Hinweis nur anhängen, wenn genug Breite im Overlay ist
     let headTxt = mainTxt;
@@ -1882,258 +1873,21 @@ async function boot() {
     ctx.restore();
   }
 
-  // ---------- Vektorpfad-Zeichnung ----------
-  // Zeichnet den selbst gezeichneten Pfad mit derselben Fillet-Logik wie das
-  // Backend (quadratische Eckenrundung): pro Eckpunkt werden Ein-/Austrittspunkte
-  // A/B berechnet und über quadraticCurveTo verbunden. Geschlossener Polygon-Flächen-
-  // füllzug mit hellblauer Kontur plus Ankerpunkt-Marker.
-  function drawVectorPath(ctx, dx, dy, dw, dh, iw, ih) {
-    const pts = selState.vectorPoints;
-    if (!pts.length) return;
-    const P = pts.map((p) => ({ x: dx + p.x * dw, y: dy + p.y * dh }));
-    ctx.save();
-    if (P.length >= 3) {
-      const scale = dw / iw;
-      const radCanvas = selState.vectorRoundness * scale;
-      const n = P.length;
-      const A = new Array(n);
-      const B = new Array(n);
-      for (let i = 0; i < n; i++) {
-        const cur = P[i];
-        const prev = P[(i - 1 + n) % n];
-        const next = P[(i + 1) % n];
-        const v1x = prev.x - cur.x, v1y = prev.y - cur.y;
-        const v2x = next.x - cur.x, v2y = next.y - cur.y;
-        const l1 = Math.hypot(v1x, v1y);
-        const l2 = Math.hypot(v2x, v2y);
-        // Fillet-Radius gedeckelt durch halbe Kantenlängen (wie im Backend).
-        const d = Math.min(radCanvas, 0.48 * l1, 0.48 * l2);
-        A[i] = l1 > 1e-6
-          ? { x: cur.x + (v1x / l1) * d, y: cur.y + (v1y / l1) * d }
-          : { x: cur.x, y: cur.y };
-        B[i] = l2 > 1e-6
-          ? { x: cur.x + (v2x / l2) * d, y: cur.y + (v2y / l2) * d }
-          : { x: cur.x, y: cur.y };
-      }
-      ctx.beginPath();
-      ctx.moveTo(A[0].x, A[0].y);
-      for (let i = 0; i < n; i++) {
-        ctx.quadraticCurveTo(P[i].x, P[i].y, B[i].x, B[i].y);
-        const nextA = A[(i + 1) % n];
-        ctx.lineTo(nextA.x, nextA.y);
-      }
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
-      ctx.fill();
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-    } else if (P.length === 2) {
-      ctx.beginPath();
-      ctx.moveTo(P[0].x, P[0].y);
-      ctx.lineTo(P[1].x, P[1].y);
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-    }
-    // Hover-Kante: kleiner Marker im Mittelpunkt als Einfüge-Hinweis.
-    if (selState.vectorHoverEdge >= 0 && selState.vectorHoverEdge < P.length) {
-      const a = P[selState.vectorHoverEdge];
-      const b = P[(selState.vectorHoverEdge + 1) % P.length];
-      ctx.beginPath();
-      ctx.arc((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 4, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
-      ctx.fill();
-    }
-    // Ankerpunkte: rund = Kreis (weiß/#0ea5e9), spitz = Raute (#fbbf24).
-    for (let i = 0; i < P.length; i++) {
-      const p = P[i];
-      const hovered = i === selState.vectorHoverIndex;
-      ctx.beginPath();
-      if (p.sharp) {
-        const s = hovered ? 8 : 6;
-        ctx.moveTo(p.x, p.y - s);
-        ctx.lineTo(p.x + s, p.y);
-        ctx.lineTo(p.x, p.y + s);
-        ctx.lineTo(p.x - s, p.y);
-        ctx.closePath();
-        ctx.fillStyle = '#fbbf24';
-        ctx.fill();
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = 'rgba(12,14,17,0.85)';
-        ctx.stroke();
-      } else {
-        ctx.arc(p.x, p.y, hovered ? 7 : 5, 0, Math.PI * 2);
-        ctx.fillStyle = '#ffffff';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = '#0ea5e9';
-        ctx.stroke();
-      }
-      // Erster Punkt: dezenter Außenring als Start-Markierung.
-      if (i === 0) {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, (p.sharp ? 8 : 5) + 5, 0, Math.PI * 2);
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-  }
-
-  // ---------- Vektorpfad-Hit-Tests (Koordinaten in Canvas-Px) ----------
-  function clientToOverlayPx(clientX, clientY) {
-    if (!selectOverlayEl) return null;
-    const rect = selectOverlayEl.getBoundingClientRect();
-    return [clientX - rect.left, clientY - rect.top];
-  }
-
-  // Abstand (px) von (cx, cy) zum Segment a–b.
-  function distToSegmentPx(cx, cy, ax, ay, bx, by) {
-    const vx = bx - ax, vy = by - ay;
-    const wx = cx - ax, wy = cy - ay;
-    const len2 = vx * vx + vy * vy;
-    let t = 0;
-    if (len2 > 1e-9) t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / len2));
-    return Math.hypot(cx - (ax + t * vx), cy - (ay + t * vy));
-  }
-
-  // Index des nächsten Ankerpunkts zu (cx, cy) oder -1 (Trefferradius hitPx).
-  function findVectorPointAt(cx, cy, hitPx) {
-    const dr = selState.drawRect;
-    if (!dr || selState.vectorPoints.length === 0) return -1;
-    let best = -1;
-    let bestD = hitPx;
-    for (let i = 0; i < selState.vectorPoints.length; i++) {
-      const p = selState.vectorPoints[i];
-      const d = Math.hypot(cx - (dr.dx + p.x * dr.dw), cy - (dr.dy + p.y * dr.dh));
-      if (d <= bestD) { bestD = d; best = i; }
-    }
-    return best;
-  }
-
-  // Index der nächsten Kante zu (cx, cy) oder -1. Kante i läuft von Punkt i
-  // nach Punkt (i+1) mod n (die letzte Kante schließt an Punkt 0 an).
-  function findVectorEdgeAt(cx, cy, hitPx) {
-    const dr = selState.drawRect;
-    if (!dr || selState.vectorPoints.length < 2) return -1;
-    const pts = selState.vectorPoints;
-    const n = pts.length;
-    let best = -1;
-    let bestD = hitPx;
-    for (let i = 0; i < n; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % n];
-      const d = distToSegmentPx(
-        cx, cy,
-        dr.dx + a.x * dr.dw, dr.dy + a.y * dr.dh,
-        dr.dx + b.x * dr.dw, dr.dy + b.y * dr.dh
-      );
-      if (d <= bestD) { bestD = d; best = i; }
-    }
-    return best;
-  }
-
-  // ---------- Vektorpfad-Interaktion ----------
-  function handleVectorPointerDown(e) {
-    if (e.button !== 0 && e.button !== 2) return;
-    const c = clientToOverlayPx(e.clientX, e.clientY);
-    if (!c) return;
-    if (e.button === 2) {
-      // Rechtsklick: nächstgelegenem Ankerpunkt löschen.
-      const idx = findVectorPointAt(c[0], c[1], 14);
-      if (idx >= 0) {
-        selState.vectorPoints.splice(idx, 1);
-        selState.vectorDragIndex = -1;
-        selState.vectorHoverIndex = -1;
-        selState.vectorHoverEdge = -1;
-        drawSelectOverlay();
-        updateVectorControls();
-      }
-      return;
-    }
-    const pointIdx = findVectorPointAt(c[0], c[1], 11);
-    if (pointIdx >= 0) {
-      // Vorhandenen Ankerpunkt verschieben.
-      selState.vectorDragIndex = pointIdx;
-      try { selectOverlayEl.setPointerCapture(e.pointerId); } catch (_) { /* optional */ }
-      drawSelectOverlay();
-      updateVectorControls();
-      return;
-    }
-    const edgeIdx = findVectorEdgeAt(c[0], c[1], 8);
-    if (edgeIdx >= 0) {
-      // Kantenklick: neuen Ankerpunkt in der Kantenmitte einfügen.
-      const a = selState.vectorPoints[edgeIdx];
-      const b = selState.vectorPoints[(edgeIdx + 1) % selState.vectorPoints.length];
-      selState.vectorPoints.splice(edgeIdx + 1, 0, {
-        x: (a.x + b.x) * 0.5,
-        y: (a.y + b.y) * 0.5,
-        sharp: false,
-      });
-    } else {
-      // Freie Fläche: neuen Ankerpunkt anhängen (normalisiert 0..1).
-      const dr = selState.drawRect;
-      if (dr) {
-        selState.vectorPoints.push({
-          x: Math.max(0, Math.min(1, (c[0] - dr.dx) / dr.dw)),
-          y: Math.max(0, Math.min(1, (c[1] - dr.dy) / dr.dh)),
-          sharp: false,
-        });
-      }
-    }
-    drawSelectOverlay();
-    updateVectorControls();
-  }
-
-  function handleVectorPointerMove(e) {
-    const c = clientToOverlayPx(e.clientX, e.clientY);
-    if (!c) return;
-    const dr = selState.drawRect;
-    if (selState.vectorDragIndex >= 0 && dr) {
-      const p = selState.vectorPoints[selState.vectorDragIndex];
-      if (p) {
-        p.x = Math.max(0, Math.min(1, (c[0] - dr.dx) / dr.dw));
-        p.y = Math.max(0, Math.min(1, (c[1] - dr.dy) / dr.dh));
-        drawSelectOverlay();
-      }
-      selectOverlayEl.style.cursor = 'grabbing';
-      return;
-    }
-    // Hover-Feedback: Punkt → grab, Kante → copy, frei → crosshair.
-    const pointIdx = findVectorPointAt(c[0], c[1], 11);
-    const edgeIdx = pointIdx >= 0 ? -1 : findVectorEdgeAt(c[0], c[1], 8);
-    if (pointIdx !== selState.vectorHoverIndex || edgeIdx !== selState.vectorHoverEdge) {
-      selState.vectorHoverIndex = pointIdx;
-      selState.vectorHoverEdge = edgeIdx;
-      drawSelectOverlay();
-    }
-    selectOverlayEl.style.cursor = pointIdx >= 0 ? 'grab' : (edgeIdx >= 0 ? 'copy' : 'crosshair');
-  }
-
   // Gespeicherten Vektorpfad aus project.vector_mask in den Live-Zustand holen.
+  // Der Controller (web/vector-paths.js) übernimmt V2 (Mehrfachpfad) und die
+  // V1-Legacy-Migration; refresh() im Controller zeichnet bereits neu.
   function loadVectorMaskFromProject(project) {
-    const vm = project ? project.vector_mask : null;
-    selState.vectorPoints = [];
-    selState.vectorRoundness = 24;
-    selState.vectorMode = 'replace';
-    if (vm && Array.isArray(vm.points)) {
-      selState.vectorPoints = vm.points
-        .filter((p) => p && typeof p.x === 'number' && typeof p.y === 'number')
-        .map((p) => ({ x: p.x, y: p.y, sharp: !!p.sharp }));
-      if (typeof vm.roundness === 'number' && vm.roundness >= 0) {
-        selState.vectorRoundness = vm.roundness;
-      }
-      if (vm.mode === 'add' || vm.mode === 'subtract') selState.vectorMode = vm.mode;
-    }
+    vectorPaths.loadFromProject(project);
     updateVectorControls();
   }
 
   // Vektorpfad an das Backend als Maske senden und Ergebnis übernehmen.
   async function applyVectorMask() {
     const pid = activeProjectId;
-    if (!pid || aiJobRunning || selState.vectorPoints.length < 3) return;
+    // Nur Pfade mit >= 3 Punkten gehen ans Backend; unvollständige Entwürfe
+    // bleiben im Controller erhalten (werden nicht verworfen).
+    const { payload, skippedDrafts, activeCompleteCount } = vectorPaths.getSubmitPayload();
+    if (!pid || aiJobRunning || activeCompleteCount === 0) return;
     aiJobRunning = true;
     updateSegmentControls();
     setActionStatus('Vektorpfad wird als Maske berechnet …', 'busy');
@@ -2142,11 +1896,7 @@ async function boot() {
         apiJson(`/api/projects/${encodeURIComponent(pid)}/mask/vector`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            points: selState.vectorPoints,
-            roundness: selState.vectorRoundness,
-            mode: selState.vectorMode,
-          }),
+          body: JSON.stringify(payload),
         })
       );
       if (activeProjectId !== pid) return;
@@ -2163,8 +1913,11 @@ async function boot() {
       state.vector_mask = res.vector_mask || null;
       updateSegmentControls();
       drawSelectOverlay();
-      setActionStatus('Pfad als Maske übernommen. Hintergrund bei Bedarf neu auffüllen.', 'ok');
-      showToast('Pfad als Maske übernommen. Hintergrund bei Bedarf neu auffüllen.', 'ok');
+      const okMsg = skippedDrafts > 0
+        ? `Pfad als Maske übernommen. ${skippedDrafts} Entwurf/Entwürfe (< 3 Punkte) bleiben lokal erhalten. Hintergrund bei Bedarf neu auffüllen.`
+        : 'Pfad als Maske übernommen. Hintergrund bei Bedarf neu auffüllen.';
+      setActionStatus(okMsg, 'ok');
+      showToast(okMsg, 'ok');
     } catch (err) {
       setActionStatus('Vektor-Maske fehlgeschlagen: ' + err.message, 'error');
       showToast('Vektor-Maske fehlgeschlagen: ' + err.message, 'error');
@@ -2249,12 +2002,7 @@ async function boot() {
     selState.workProjectId = null;
     selState.maskTintCanvas = null;
     selState.lastScores = [];
-    selState.vectorPoints = [];
-    selState.vectorRoundness = 24;
-    selState.vectorMode = 'replace';
-    selState.vectorDragIndex = -1;
-    selState.vectorHoverIndex = -1;
-    selState.vectorHoverEdge = -1;
+    vectorPaths.reset();
     renderMaskCandidates();
     updateSegmentControls();
   }
@@ -2962,11 +2710,13 @@ async function boot() {
     if (vectorToolBtn) {
       vectorToolBtn.addEventListener('click', () => {
         selState.tool = 'vector';
-        selState.vectorHoverIndex = -1;
-        selState.vectorHoverEdge = -1;
+        vectorPaths.handlePointerLeave();
         if (selectOverlayEl) selectOverlayEl.style.cursor = '';
         updateSegmentControls();
+        updateVectorControls();
         drawSelectOverlay();
+        const controls = el('vector-controls');
+        if (controls) controls.scrollIntoView({ block: 'nearest' });
       });
     }
   }
@@ -2996,47 +2746,11 @@ async function boot() {
   el('btn-run-inpaint').addEventListener('click', runInpaintJob);
   el('btn-delete-mask').addEventListener('click', deleteMaskFromServer);
   // ---------- Vektorpfad-Tool: Regler/Buttons ----------
+  // Rundungs-Slider, Modus-Auswahl, Undo/Clear sowie Pfad-Liste bindet der
+  // Controller einmalig selbst (vectorPaths.bindControls). Nur "Anwenden"
+  // bleibt hier, weil applyVectorMask() das Backend anspricht.
+  vectorPaths.bindControls();
   {
-    const roundSlider = el('vector-roundness');
-    if (roundSlider) {
-      roundSlider.addEventListener('input', (e) => {
-        selState.vectorRoundness = parseInt(e.target.value, 10) || 0;
-        const valEl = el('vector-roundness-val');
-        if (valEl) valEl.textContent = String(selState.vectorRoundness);
-        drawSelectOverlay();
-      });
-    }
-    const modeSel = el('vector-mode');
-    if (modeSel) {
-      modeSel.addEventListener('change', (e) => {
-        const v = e.target.value;
-        selState.vectorMode = (v === 'add' || v === 'subtract') ? v : 'replace';
-        updateVectorControls();
-      });
-    }
-    const undoBtn = el('btn-vector-undo');
-    if (undoBtn) {
-      undoBtn.addEventListener('click', () => {
-        if (selState.vectorPoints.length === 0) return;
-        selState.vectorPoints.pop();
-        selState.vectorDragIndex = -1;
-        selState.vectorHoverIndex = -1;
-        selState.vectorHoverEdge = -1;
-        drawSelectOverlay();
-        updateVectorControls();
-      });
-    }
-    const clearBtn = el('btn-vector-clear');
-    if (clearBtn) {
-      clearBtn.addEventListener('click', () => {
-        selState.vectorPoints = [];
-        selState.vectorDragIndex = -1;
-        selState.vectorHoverIndex = -1;
-        selState.vectorHoverEdge = -1;
-        drawSelectOverlay();
-        updateVectorControls();
-      });
-    }
     const applyBtn = el('btn-vector-apply');
     if (applyBtn) {
       applyBtn.addEventListener('click', () => applyVectorMask());
@@ -3092,14 +2806,14 @@ async function boot() {
     selectOverlayEl.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       // Vektor-Tool: Rechtsklick löscht den nächstgelegenen Ankerpunkt
-      // (Löschung passiert zusätzlich in handleVectorPointerDown bei button===2).
+      // (Löschung passiert zusätzlich in vectorPaths.handlePointerDown bei button===2).
     });
     selectOverlayEl.addEventListener('pointerdown', (e) => {
       if (!selectMode || !selState.workImg || aiJobRunning) return;
       const pt = clientToWorkPx(e.clientX, e.clientY);
       if (!pt) return;
       if (selState.tool === 'vector') {
-        handleVectorPointerDown(e);
+        vectorPaths.handlePointerDown(e);
         return;
       }
       if (e.button === 2) {
@@ -3122,7 +2836,7 @@ async function boot() {
     });
     selectOverlayEl.addEventListener('pointermove', (e) => {
       if (selState.tool === 'vector') {
-        handleVectorPointerMove(e);
+        vectorPaths.handlePointerMove(e);
         return;
       }
       if (!selState.dragStart) return;
@@ -3145,35 +2859,13 @@ async function boot() {
       drawSelectOverlay();
       updateSegmentControls();
     };
-    const finishVectorDrag = () => {
-      if (selState.vectorDragIndex < 0) return;
-      selState.vectorDragIndex = -1;
-      if (selectOverlayEl) selectOverlayEl.style.cursor = '';
-      drawSelectOverlay();
-      updateVectorControls();
-    };
-    selectOverlayEl.addEventListener('pointerup', () => { finishVectorDrag(); finishBoxDrag(); });
-    selectOverlayEl.addEventListener('pointercancel', () => { finishVectorDrag(); finishBoxDrag(); });
-    selectOverlayEl.addEventListener('pointerleave', () => {
-      if (selState.tool === 'vector'
-        && (selState.vectorHoverIndex >= 0 || selState.vectorHoverEdge >= 0)) {
-        selState.vectorHoverIndex = -1;
-        selState.vectorHoverEdge = -1;
-        if (selectOverlayEl) selectOverlayEl.style.cursor = '';
-        drawSelectOverlay();
-      }
-    });
+    selectOverlayEl.addEventListener('pointerup', () => { vectorPaths.finishDrag(); finishBoxDrag(); });
+    selectOverlayEl.addEventListener('pointercancel', () => { vectorPaths.finishDrag(); finishBoxDrag(); });
+    selectOverlayEl.addEventListener('pointerleave', () => { vectorPaths.handlePointerLeave(); });
     // Doppelklick auf Ankerpunkt: rund ↔ spitz umschalten.
     selectOverlayEl.addEventListener('dblclick', (e) => {
       if (!selectMode || selState.tool !== 'vector') return;
-      const c = clientToOverlayPx(e.clientX, e.clientY);
-      if (!c) return;
-      const idx = findVectorPointAt(c[0], c[1], 14);
-      if (idx >= 0) {
-        const p = selState.vectorPoints[idx];
-        p.sharp = !p.sharp;
-        drawSelectOverlay();
-      }
+      vectorPaths.handleDoubleClick(e);
     });
     window.addEventListener('resize', () => {
       if (selectMode) drawSelectOverlay();

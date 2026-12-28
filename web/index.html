@@ -183,6 +183,14 @@
     .tool-row button { flex: 1 1 auto; padding: 5px 6px; white-space: nowrap; }
     .cand-row { display: flex; gap: 4px; flex-wrap: wrap; }
     .cand-row button { flex: 1 1 0; padding: 5px 4px; font-size: 12px; white-space: nowrap; }
+    .vector-path-list { display: flex; flex-direction: column; gap: 4px; }
+    .vector-path-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; color: var(--text); }
+    .vector-path-item.is-active { border-color: var(--accent); }
+    .vector-path-badge { padding: 1px 6px; border: 1px solid var(--border); border-radius: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .vector-path-badge.is-replace { color: var(--accent); border-color: var(--accent); }
+    .vector-path-badge.is-add { color: var(--success); border-color: var(--success); }
+    .vector-path-badge.is-subtract { color: var(--danger); border-color: var(--danger); }
+    .vector-path-del { margin-left: auto; padding: 2px 8px; background: transparent; border: 1px solid var(--danger); border-radius: 4px; color: var(--danger); font-size: 12px; cursor: pointer; }
     button.is-active {
       border-color: var(--accent);
       color: var(--accent);
@@ -469,10 +477,16 @@
         <div id="mask-candidates" class="cand-row"></div>
         <button type="button" id="btn-delete-mask" class="btn-block" disabled>Maske & Hintergrund entfernen</button>
         <div id="vector-controls" hidden>
+          <div class="tool-row">
+            <button type="button" id="btn-vector-add-path" disabled>+ Neuer Pfad</button>
+            <button type="button" id="btn-vector-delete-path" disabled>Pfad löschen</button>
+          </div>
+          <div id="vector-path-list" class="vector-path-list"></div>
           <label><span class="row"><span>Ecken abrunden (px)</span><span id="vector-roundness-val" class="mono">0</span></span>
             <input id="vector-roundness" type="range" min="0" max="100" step="1" value="0" />
           </label>
           <label class="row-inline"><span>Anwendung</span><select id="vector-mode"><option value="replace">Ersetzen</option><option value="add">Zur Maske hinzufügen</option><option value="subtract">Von Maske abziehen</option></select></label>
+          <p class="control-help">Jeder Pfad hat eigene Rundung und Modus (= Ersetzen, + Hinzufügen, − Abziehen). Mit „+ Neuer Pfad“ legst du z. B. eine Aussparung an.</p>
           <div class="tool-row">
             <button type="button" id="btn-vector-undo" disabled>Pfad-Punkt zurück</button>
             <button type="button" id="btn-vector-clear" disabled>Pfad leeren</button>

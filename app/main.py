@@ -736,8 +736,83 @@ def _rasterize_vector_mask(
     return cv2.resize(canvas, (width, height), interpolation=cv2.INTER_AREA)
 
 
+def _clean_vector_path_item(item: Any, index: int = 0) -> dict[str, Any]:
+    """Validiert und bereinigt ein einzelnes Pfad-Objekt einer Vektor-Maske (v2).
+
+    Erwartet ein Objekt mit ``points`` (3..500 × ``{x, y, sharp?}``,
+    normalisiert auf 0.0..1.0), optionalem ``roundness`` (0.0..100.0,
+    Default 0.0), optionalem ``mode`` (``replace`` | ``add`` |
+    ``subtract``, Default ``replace``), optionalem ``id`` (max. 40
+    Zeichen, Fallback ``p<index+1>``), optionalem ``name`` (max. 60
+    Zeichen, getrimmt, Fallback ``Pfad <index+1>``) sowie optionalem
+    ``enabled`` (bool, Default ``True``).
+
+    Raise:
+        ValueError: Bei ungültigen Feldern, mit deutscher Fehlermeldung.
+    """
+    if not isinstance(item, dict):
+        raise ValueError("Jeder Pfad muss ein Objekt sein.")
+    pts = item.get("points")
+    if not isinstance(pts, list) or not (3 <= len(pts) <= 500):
+        raise ValueError("'points' muss eine Liste mit 3..500 Punkten sein.")
+    clean_points: list[dict[str, Any]] = []
+    for p in pts:
+        if not isinstance(p, dict):
+            raise ValueError("Jeder Punkt muss ein Objekt sein.")
+        x, y = p.get("x"), p.get("y")
+        for v in (x, y):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError("'x' und 'y' müssen Zahlen sein.")
+            if not math.isfinite(float(v)):
+                raise ValueError("'x' und 'y' müssen endliche Zahlen sein.")
+        clean_points.append({
+            "x": min(1.0, max(0.0, float(x))),
+            "y": min(1.0, max(0.0, float(y))),
+            "sharp": bool(p.get("sharp", False)),
+        })
+    roundness = item.get("roundness", 0.0)
+    if isinstance(roundness, bool) or not isinstance(roundness, (int, float)):
+        raise ValueError("'roundness' muss eine Zahl sein.")
+    roundness = float(roundness)
+    if not math.isfinite(roundness) or roundness < 0 or roundness > 100:
+        raise ValueError("'roundness' muss zwischen 0 und 100 liegen.")
+    mode = item.get("mode", "replace")
+    if mode not in ("replace", "add", "subtract"):
+        raise ValueError("'mode' muss 'replace', 'add' oder 'subtract' sein.")
+    raw_id = item.get("id")
+    if raw_id is None:
+        path_id = f"p{index + 1}"
+    elif isinstance(raw_id, str):
+        path_id = raw_id[:40]
+    else:
+        raise ValueError("'id' muss eine Zeichenkette sein.")
+    raw_name = item.get("name")
+    if raw_name is None:
+        name = f"Pfad {index + 1}"
+    elif isinstance(raw_name, str):
+        name = raw_name.strip()[:60]
+    else:
+        raise ValueError("'name' muss eine Zeichenkette sein.")
+    enabled = item.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("'enabled' muss wahr oder falsch sein.")
+    return {
+        "id": path_id,
+        "name": name,
+        "mode": mode,
+        "roundness": roundness,
+        "enabled": enabled,
+        "points": clean_points,
+    }
+
+
 def _is_valid_vector_mask(vm: Any) -> bool:
     """Prüft ein ``vector_mask``-Objekt (Top-Level-Feld in project.json).
+
+    Unterstützt beide Formate:
+    - Legacy-v1: ``points``/``roundness``/``mode`` (wie bisher).
+    - Neu-v2: ``paths`` mit 1..50 Pfaden, jeder per
+      ``_clean_vector_path_item`` validiert.
 
     Wird im ``PUT /api/projects/{id}`` genutzt, damit ein vorhandener
     Vektor-Masken-Entwurf nie versehentlich durch ungültige Frontend-Daten
@@ -745,6 +820,16 @@ def _is_valid_vector_mask(vm: Any) -> bool:
     """
     if not isinstance(vm, dict):
         return False
+    if "paths" in vm:
+        paths = vm.get("paths")
+        if not isinstance(paths, list) or not (1 <= len(paths) <= 50):
+            return False
+        for idx, p in enumerate(paths):
+            try:
+                _clean_vector_path_item(p, idx)
+            except ValueError:
+                return False
+        return True
     pts = vm.get("points")
     if not isinstance(pts, list) or not (3 <= len(pts) <= 500):
         return False
@@ -773,8 +858,12 @@ def _is_valid_vector_mask(vm: Any) -> bool:
 def project_vector_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Vektor-Maske aus stützenden Punkten rasterisieren (replace/add/subtract).
 
-    Payload: ``points`` (3..500 × ``{x, y, sharp?}``, normalisiert 0..1),
-    ``roundness`` (0..100), ``mode`` (``replace`` | ``add`` | ``subtract``).
+    Payload (Legacy-v1): ``points`` (3..500 × ``{x, y, sharp?}``,
+    normalisiert 0..1), ``roundness`` (0..100), ``mode``
+    (``replace`` | ``add`` | ``subtract``).
+    Payload (neu-v2): ``paths`` (Liste mit 1..50 Pfaden, jeder per
+    ``_clean_vector_path_item`` validiert); die aktiven Pfade werden der
+    Reihe nach gerastert und gemäß ihrem jeweiligen ``mode`` kombiniert.
     Ergebnis wird atomar als ``mask.png`` UND ``mask_base.png`` geschrieben;
     der Entwurf bleibt als Top-Level-Feld ``vector_mask`` in project.json
     erhalten (nicht in ``assets``).
@@ -782,46 +871,71 @@ def project_vector_mask(project_id: str, payload: dict[str, Any]) -> dict[str, A
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Ungültiger Payload.")
 
-    raw_points = payload.get("points")
-    if not isinstance(raw_points, list) or not (3 <= len(raw_points) <= 500):
-        raise HTTPException(
-            status_code=400, detail="'points' muss eine Liste mit 3..500 Punkten sein."
-        )
+    if "paths" in payload:
+        # --- Neu-v2: mehrere Pfade ---
+        raw_paths = payload.get("paths")
+        if not isinstance(raw_paths, list) or not (1 <= len(raw_paths) <= 50):
+            raise HTTPException(
+                status_code=400, detail="'paths' muss eine Liste mit 1..50 Pfaden sein."
+            )
+        clean_paths: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_paths):
+            try:
+                clean_paths.append(_clean_vector_path_item(item, idx))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        active_paths = [p for p in clean_paths if p["enabled"]]
+        if not active_paths:
+            raise HTTPException(
+                status_code=400, detail="Mindestens ein aktiver Pfad erforderlich."
+            )
+        clean_points = []
+        roundness = 0.0
+        mode = "replace"
+    else:
+        # --- Legacy-v1: ein einzelner Pfad ---
+        clean_points = []
+        roundness = 0.0
+        mode = "replace"
+        raw_points = payload.get("points")
+        if not isinstance(raw_points, list) or not (3 <= len(raw_points) <= 500):
+            raise HTTPException(
+                status_code=400, detail="'points' muss eine Liste mit 3..500 Punkten sein."
+            )
 
-    clean_points: list[dict[str, Any]] = []
-    for p in raw_points:
-        if not isinstance(p, dict):
-            raise HTTPException(status_code=400, detail="Jeder Punkt muss ein Objekt sein.")
-        x, y = p.get("x"), p.get("y")
-        for v in (x, y):
-            if isinstance(v, bool) or not isinstance(v, (int, float)):
-                raise HTTPException(
-                    status_code=400, detail="'x' und 'y' müssen Zahlen sein."
-                )
-            if not math.isfinite(float(v)):
-                raise HTTPException(
-                    status_code=400, detail="'x' und 'y' müssen endliche Zahlen sein."
-                )
-        clean_points.append({
-            "x": min(1.0, max(0.0, float(x))),
-            "y": min(1.0, max(0.0, float(y))),
-            "sharp": bool(p.get("sharp", False)),
-        })
+        for p in raw_points:
+            if not isinstance(p, dict):
+                raise HTTPException(status_code=400, detail="Jeder Punkt muss ein Objekt sein.")
+            x, y = p.get("x"), p.get("y")
+            for v in (x, y):
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise HTTPException(
+                        status_code=400, detail="'x' und 'y' müssen Zahlen sein."
+                    )
+                if not math.isfinite(float(v)):
+                    raise HTTPException(
+                        status_code=400, detail="'x' und 'y' müssen endliche Zahlen sein."
+                    )
+            clean_points.append({
+                "x": min(1.0, max(0.0, float(x))),
+                "y": min(1.0, max(0.0, float(y))),
+                "sharp": bool(p.get("sharp", False)),
+            })
 
-    roundness = payload.get("roundness", 0)
-    if isinstance(roundness, bool) or not isinstance(roundness, (int, float)):
-        raise HTTPException(status_code=400, detail="'roundness' muss eine Zahl sein.")
-    roundness = float(roundness)
-    if not math.isfinite(roundness) or roundness < 0 or roundness > 100:
-        raise HTTPException(
-            status_code=400, detail="'roundness' muss zwischen 0 und 100 liegen."
-        )
+        roundness = payload.get("roundness", 0)
+        if isinstance(roundness, bool) or not isinstance(roundness, (int, float)):
+            raise HTTPException(status_code=400, detail="'roundness' muss eine Zahl sein.")
+        roundness = float(roundness)
+        if not math.isfinite(roundness) or roundness < 0 or roundness > 100:
+            raise HTTPException(
+                status_code=400, detail="'roundness' muss zwischen 0 und 100 liegen."
+            )
 
-    mode = payload.get("mode", "replace")
-    if mode not in ("replace", "add", "subtract"):
-        raise HTTPException(
-            status_code=400, detail="'mode' muss 'replace', 'add' oder 'subtract' sein."
-        )
+        mode = payload.get("mode", "replace")
+        if mode not in ("replace", "add", "subtract"):
+            raise HTTPException(
+                status_code=400, detail="'mode' muss 'replace', 'add' oder 'subtract' sein."
+            )
 
     project_dir = _project_dir(project_id)
     data = _read_project_json(project_dir)
@@ -841,24 +955,50 @@ def project_vector_mask(project_id: str, payload: dict[str, Any]) -> dict[str, A
         raise HTTPException(status_code=404, detail="Referenzbild 'work' unlesbar.")
     h, w = ref.shape[:2]
 
-    vec_mask = _rasterize_vector_mask(clean_points, w, h, roundness)
-
-    if mode in ("add", "subtract"):
-        mask_path = project_dir / "mask.png"
-        if mask_path.is_file():
-            existing = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
-            if existing is None:
+    if "paths" in payload:
+        # --- Neu-v2: aktive Pfade der Reihe nach verarbeiten ---
+        if active_paths[0]["mode"] in ("add", "subtract"):
+            mask_path = project_dir / "mask.png"
+            if mask_path.is_file():
+                existing = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+                if existing is None:
+                    existing = np.zeros((h, w), dtype=np.uint8)
+                if existing.shape[:2] != (h, w):
+                    existing = cv2.resize(existing, (w, h), interpolation=cv2.INTER_LINEAR)
+            else:
                 existing = np.zeros((h, w), dtype=np.uint8)
-            if existing.shape[:2] != (h, w):
-                existing = cv2.resize(existing, (w, h), interpolation=cv2.INTER_LINEAR)
+            out = existing
         else:
-            existing = np.zeros((h, w), dtype=np.uint8)
-        if mode == "add":
-            out = np.maximum(existing, vec_mask)
-        else:
-            out = np.minimum(existing, 255 - vec_mask)
+            out = np.zeros((h, w), dtype=np.uint8)
+        for p in active_paths:
+            vec_mask = _rasterize_vector_mask(p["points"], w, h, p["roundness"])
+            if p["mode"] == "replace":
+                out = vec_mask
+            elif p["mode"] == "add":
+                out = np.maximum(out, vec_mask)
+            else:
+                out = np.minimum(out, 255 - vec_mask)
+        response_mode = active_paths[0]["mode"] if len(active_paths) == 1 else "multi"
     else:
-        out = vec_mask
+        vec_mask = _rasterize_vector_mask(clean_points, w, h, roundness)
+
+        if mode in ("add", "subtract"):
+            mask_path = project_dir / "mask.png"
+            if mask_path.is_file():
+                existing = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+                if existing is None:
+                    existing = np.zeros((h, w), dtype=np.uint8)
+                if existing.shape[:2] != (h, w):
+                    existing = cv2.resize(existing, (w, h), interpolation=cv2.INTER_LINEAR)
+            else:
+                existing = np.zeros((h, w), dtype=np.uint8)
+            if mode == "add":
+                out = np.maximum(existing, vec_mask)
+            else:
+                out = np.minimum(existing, 255 - vec_mask)
+        else:
+            out = vec_mask
+        response_mode = mode
 
     ok, encoded = cv2.imencode(".png", out)
     if not ok:
@@ -873,12 +1013,15 @@ def project_vector_mask(project_id: str, payload: dict[str, Any]) -> dict[str, A
     assets["mask"] = "mask.png"
     assets.pop("mask_selected", None)
     data["assets"] = assets
-    data["vector_mask"] = {"points": clean_points, "roundness": roundness, "mode": mode}
+    if "paths" in payload:
+        data["vector_mask"] = {"version": 2, "paths": clean_paths}
+    else:
+        data["vector_mask"] = {"points": clean_points, "roundness": roundness, "mode": mode}
     _atomic_write_json(project_dir / "project.json", data)
 
     return {
         "mask": "mask.png",
-        "mode": mode,
+        "mode": response_mode,
         "coverage": round(float((out > 127).mean()), 4),
         "vector_mask": data["vector_mask"],
     }
