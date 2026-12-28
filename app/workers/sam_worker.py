@@ -53,6 +53,20 @@ _CONFIG_BY_VARIANT = {
     "large": "configs/sam2.1/sam2.1_hiera_l.yaml",
 }
 
+# Prozess-lokaler Modell-Cache (aktiv im warm_worker-Modus; im subprocess-Modus mit Prozessende frei).
+_SAM_PREDICTOR_CACHE: dict[tuple[str, str, str], Any] = {}
+
+
+def _resolve_models_dir() -> Path:
+    """models_dir aus app.hardware auflösen (Fallback: REPO_ROOT/models)."""
+    try:
+        from app.hardware import resolve_profile
+
+        raw = Path(resolve_profile().models_dir)
+        return raw if raw.is_absolute() else (REPO_ROOT / raw)
+    except Exception:  # noqa: BLE001
+        return REPO_ROOT / "models"
+
 
 def _log(msg: str) -> None:
     """Kurze Statusmeldung auf stderr (stdout bleibt für JSON reserviert)."""
@@ -254,9 +268,9 @@ def run_sam_job(
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Modellauflösung: expliziter --model-path hat Vorrang, sonst automatische
-    # Suche in models/sam2.1/ (Präferenz base_plus -> large -> small -> tiny).
+    # Suche in <models_dir>/sam2.1/ (Präferenz base_plus -> large -> small -> tiny).
     resolved_model: Optional[Path] = (
-        Path(model_path) if model_path else _find_sam_model(REPO_ROOT / "models" / "sam2.1")
+        Path(model_path) if model_path else _find_sam_model(_resolve_models_dir() / "sam2.1")
     )
     if resolved_model is None or not resolved_model.is_file():
         _log("[sam_worker] FEHLER: Kein SAM-2.1-Checkpoint gefunden.")
@@ -329,13 +343,17 @@ def run_sam_job(
         # stdout strikt für die JSON-Zeile reservieren: Modellaufbau,
         # set_image und predict (Hydra/torch/logging) laufen über stderr.
         with contextlib.redirect_stdout(sys.stderr):
-            sam_model = build_sam2(
-                config_file=config_name,
-                ckpt_path=str(resolved_model),
-                device=torch_device,
-                mode="eval",
-            )
-            predictor = SAM2ImagePredictor(sam_model)
+            cache_key = (config_name, str(resolved_model), str(torch_device))
+            predictor = _SAM_PREDICTOR_CACHE.get(cache_key)
+            if predictor is None:
+                sam_model = build_sam2(
+                    config_file=config_name,
+                    ckpt_path=str(resolved_model),
+                    device=torch_device,
+                    mode="eval",
+                )
+                predictor = SAM2ImagePredictor(sam_model)
+                _SAM_PREDICTOR_CACHE[cache_key] = predictor
             predictor.set_image(rgb)
             with torch.inference_mode():
                 if torch_device.type == "cuda":

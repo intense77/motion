@@ -40,6 +40,20 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_BACKEND_MISSING = 2
 
+# Prozess-lokaler Modell-Cache (aktiv im warm_worker-Modus; im subprocess-Modus mit Prozessende frei).
+_LAMA_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
+
+
+def _resolve_models_dir() -> Path:
+    """models_dir aus app.hardware auflösen (Fallback: REPO_ROOT/models)."""
+    try:
+        from app.hardware import resolve_profile
+
+        raw = Path(resolve_profile().models_dir)
+        return raw if raw.is_absolute() else (REPO_ROOT / raw)
+    except Exception:  # noqa: BLE001
+        return REPO_ROOT / "models"
+
 
 def _log(msg: str) -> None:
     """Kurze Statusmeldung auf stderr (stdout bleibt für JSON reserviert)."""
@@ -63,13 +77,20 @@ def _resolve_device(device: Optional[str]) -> str:
     return "cpu"
 
 
-def _find_lama_model() -> Optional[Path]:
-    """Lokales big-lama TorchScript-Modell suchen (ohne Internet-Download).
+def _find_lama_onnx(lama_dir: Path) -> Optional[Path]:
+    """Lokales LaMa-ONNX-Modell suchen (bevorzugt gegenüber Pickle/TorchScript)."""
+    preferred = lama_dir / "big-lama.onnx"
+    if preferred.is_file():
+        return preferred
+    if lama_dir.is_dir():
+        candidates = sorted(lama_dir.glob("*.onnx"))
+        if candidates:
+            return candidates[0]
+    return None
 
-    Präferenz: ``models/lama/big-lama.pt``, sonst die erste ``*.pt``-Datei
-    in ``models/lama/``.
-    """
-    lama_dir = REPO_ROOT / "models" / "lama"
+
+def _find_lama_ts(lama_dir: Path) -> Optional[Path]:
+    """Lokales big-lama TorchScript-Modell suchen (ohne Internet-Download)."""
     preferred = lama_dir / "big-lama.pt"
     if preferred.is_file():
         return preferred
@@ -78,6 +99,76 @@ def _find_lama_model() -> Optional[Path]:
         if candidates:
             return candidates[0]
     return None
+
+
+def _find_lama_model() -> Optional[Path]:
+    """Rückwärtskompatible Suche: bevorzugt ONNX, sonst TorchScript."""
+    lama_dir = _resolve_models_dir() / "lama"
+    return _find_lama_onnx(lama_dir) or _find_lama_ts(lama_dir)
+
+
+def _run_lama_onnx(
+    model_file: Path,
+    img_work: Any,
+    mask_work: Any,
+    use_device: str,
+) -> Any:
+    """LaMa-ONNX-Inferenz über onnxruntime (mit Prozess-Cache)."""
+    import cv2
+    import numpy as np
+    import onnxruntime as ort  # type: ignore  # noqa: PLC0415
+
+    providers = (
+        ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        if use_device.startswith("cuda")
+        else ["CPUExecutionProvider"]
+    )
+    cache_key = ("onnx", str(model_file), use_device)
+    session = _LAMA_MODEL_CACHE.get(cache_key)
+    if session is None:
+        session = ort.InferenceSession(str(model_file), providers=providers)
+        _LAMA_MODEL_CACHE[cache_key] = session
+
+    rgb = cv2.cvtColor(img_work, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    img_in = np.ascontiguousarray(rgb.transpose(2, 0, 1))[None]  # (1, 3, H, W)
+    mask_in = mask_work.astype(np.float32)[None, None]  # (1, 1, H, W)
+    inputs = session.get_inputs()
+    feeds = {inputs[0].name: img_in, inputs[1].name: mask_in}
+    out = session.run(None, feeds)[0]
+    return np.asarray(out, dtype=np.float32)
+
+
+def _run_lama_torchscript(
+    model_file: Path,
+    img_work: Any,
+    mask_work: Any,
+    use_device: str,
+) -> tuple[Any, str]:
+    """LaMa-TorchScript-Inferenz (float32, kein fp16-Autocast wegen FFT/FFC)."""
+    import cv2
+    import numpy as np
+    import torch  # type: ignore  # noqa: PLC0415
+
+    if use_device.startswith("cuda") and not torch.cuda.is_available():
+        _log("[inpaint_worker] WARNUNG: CUDA nicht verfügbar – Fallback auf cpu.")
+        use_device = "cpu"
+
+    cache_key = ("ts", str(model_file), use_device)
+    model = _LAMA_MODEL_CACHE.get(cache_key)
+    if model is None:
+        model = torch.jit.load(str(model_file), map_location=use_device).eval()
+        _LAMA_MODEL_CACHE[cache_key] = model
+
+    rgb = cv2.cvtColor(img_work, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    img_t = torch.from_numpy(
+        np.ascontiguousarray(rgb.transpose(2, 0, 1))
+    ).unsqueeze(0).to(use_device)
+    mask_t = torch.from_numpy(
+        mask_work.astype(np.float32)
+    ).unsqueeze(0).unsqueeze(0).to(use_device)
+    with torch.inference_mode():
+        out = model(img_t, mask_t)
+    return out.detach().to(torch.float32).cpu().numpy(), use_device
 
 
 def run_inpaint_job(
@@ -89,15 +180,21 @@ def run_inpaint_job(
     dilate: int = 8,
     feather: int = 4,
     max_side: int = 1536,
+    backend: str = "auto",
 ) -> dict[str, Any]:
-    """LaMa-Inpainting ausführen. Gibt ein Ergebnis-Dictionary zurück.
+    """LaMa-Inpainting ausführen (auto: ONNX -> TorchScript -> OpenCV-Fallback).
 
-    Bricht mit Exit-Code 2 ab, wenn torch oder die ``.pt``-Datei fehlen (kein
-    automatischer Internet-Download). stdout bleibt der einzelnen JSON-Zeile
-    vorbehalten.
+    Bricht bei explizitem ``lama_onnx``/``lama_ts`` mit Exit-Code 2 ab, wenn
+    Runtime oder Modell fehlen (kein automatischer Internet-Download).
     """
     import cv2
     import numpy as np
+
+    backend = str(backend or "auto").lower().strip()
+    if backend not in ("auto", "lama_onnx", "lama_ts", "opencv"):
+        raise ValueError(
+            f"Unbekanntes Backend '{backend}'. Erlaubt: auto, lama_onnx, lama_ts, opencv."
+        )
 
     input_path = Path(input_path)
     mask_path = Path(mask_path)
@@ -166,22 +263,55 @@ def run_inpaint_job(
         print(json.dumps(result, ensure_ascii=False))
         return result
 
-    # Modellprüfung: fehlende .pt-Datei oder torch -> Exit-Code 2.
-    model_file = Path(model_path) if model_path else _find_lama_model()
-    if model_file is None or not model_file.is_file():
-        _log("[inpaint_worker] FEHLER: Keine lokale big-lama TorchScript-Datei gefunden.")
-        _log("[inpaint_worker] Bitte models/lama/big-lama.pt ablegen oder --model-path setzen.")
-        sys.exit(EXIT_BACKEND_MISSING)
+    # Backend + Modell auflösen (auto: ONNX -> TorchScript -> OpenCV-Fallback).
+    lama_dir = _resolve_models_dir() / "lama"
+    explicit_model = Path(model_path) if model_path else None
+    backend_used = backend
+    model_file: Optional[Path] = None
 
-    try:
-        import torch  # type: ignore  # noqa: PLC0415
-    except ImportError:
-        _log("[inpaint_worker] FEHLER: torch fehlt für das LaMa-Modell.")
-        sys.exit(EXIT_BACKEND_MISSING)
-
-    if use_device.startswith("cuda") and not torch.cuda.is_available():
-        _log("[inpaint_worker] WARNUNG: CUDA nicht verfügbar – Fallback auf cpu.")
+    if backend == "opencv":
+        backend_used = "opencv"
         use_device = "cpu"
+    elif backend == "lama_onnx":
+        model_file = explicit_model if explicit_model else _find_lama_onnx(lama_dir)
+        if model_file is None or not model_file.is_file():
+            _log(f"[inpaint_worker] FEHLER: Kein lokales LaMa-ONNX-Modell unter {lama_dir} gefunden.")
+            sys.exit(EXIT_BACKEND_MISSING)
+        if importlib.util.find_spec("onnxruntime") is None:
+            _log("[inpaint_worker] FEHLER: onnxruntime fehlt für LaMa-ONNX.")
+            sys.exit(EXIT_BACKEND_MISSING)
+    elif backend == "lama_ts":
+        model_file = explicit_model if explicit_model else _find_lama_ts(lama_dir)
+        if model_file is None or not model_file.is_file():
+            _log(f"[inpaint_worker] FEHLER: Keine lokale big-lama TorchScript-Datei unter {lama_dir} gefunden.")
+            sys.exit(EXIT_BACKEND_MISSING)
+        if importlib.util.find_spec("torch") is None:
+            _log("[inpaint_worker] FEHLER: torch fehlt für das LaMa-Modell.")
+            sys.exit(EXIT_BACKEND_MISSING)
+    else:  # auto
+        onnx_cand = (
+            explicit_model
+            if (explicit_model and explicit_model.suffix.lower() == ".onnx")
+            else _find_lama_onnx(lama_dir)
+        )
+        ts_cand = (
+            explicit_model
+            if (explicit_model and explicit_model.suffix.lower() != ".onnx")
+            else _find_lama_ts(lama_dir)
+        )
+        if onnx_cand and onnx_cand.is_file() and importlib.util.find_spec("onnxruntime") is not None:
+            backend_used = "lama_onnx"
+            model_file = onnx_cand
+        elif ts_cand and ts_cand.is_file() and importlib.util.find_spec("torch") is not None:
+            backend_used = "lama_ts"
+            model_file = ts_cand
+        else:
+            _log(
+                f"[inpaint_worker] WARNUNG: Kein lokales LaMa-Modell/Runtime unter {lama_dir} – "
+                "Fallback auf OpenCV (Telea)."
+            )
+            backend_used = "opencv"
+            use_device = "cpu"
 
     # Inferenzgröße: proportional auf --max-side herunterskalieren (nie hoch).
     if max_side > 0:
@@ -197,41 +327,45 @@ def run_inpaint_job(
         img_work = cv2.resize(img, (work_width, work_height), interpolation=cv2.INTER_AREA)
         mask_work = cv2.resize(mask_bin, (work_width, work_height), interpolation=cv2.INTER_NEAREST)
 
-    # Auffüllen auf ein Vielfaches von 8 (rechts/unten) mit Randspiegelung.
-    pad_bottom = (-work_height) % 8
-    pad_right = (-work_width) % 8
-    if pad_bottom or pad_right:
-        img_work = cv2.copyMakeBorder(img_work, 0, pad_bottom, 0, pad_right, cv2.BORDER_REFLECT_101)
-        mask_work = cv2.copyMakeBorder(mask_work, 0, pad_bottom, 0, pad_right, cv2.BORDER_REFLECT_101)
+    if backend_used == "opencv":
+        out_bgr = cv2.inpaint(img_work, (mask_work * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
+    else:
+        # Auffüllen auf ein Vielfaches von 8 (rechts/unten) mit Randspiegelung.
+        pad_bottom = (-work_height) % 8
+        pad_right = (-work_width) % 8
+        if pad_bottom or pad_right:
+            img_work = cv2.copyMakeBorder(
+                img_work, 0, pad_bottom, 0, pad_right, cv2.BORDER_REFLECT_101
+            )
+            mask_work = cv2.copyMakeBorder(
+                mask_work, 0, pad_bottom, 0, pad_right, cv2.BORDER_REFLECT_101
+            )
 
-    # Alles, was torch-Ausgaben produzieren kann (Import, Laden, Inferenz),
-    # läuft mit umgeleitetem stdout – stdout bleibt der JSON-Zeile vorbehalten.
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            model = torch.jit.load(str(model_file), map_location=use_device).eval()
-            rgb = cv2.cvtColor(img_work, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-            img_t = torch.from_numpy(
-                np.ascontiguousarray(rgb.transpose(2, 0, 1))
-            ).unsqueeze(0).to(use_device)  # (1, 3, H, W), float32, [0, 1]
-            mask_t = torch.from_numpy(
-                mask_work.astype(np.float32)
-            ).unsqueeze(0).unsqueeze(0).to(use_device)  # (1, 1, H, W), binär
-            with torch.inference_mode():
-                out = model(img_t, mask_t)
-            out_np = out.detach().to(torch.float32).cpu().numpy()
-    except SystemExit:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        _log(f"[inpaint_worker] FEHLER: LaMa-Inferenz fehlgeschlagen: {exc}")
-        sys.exit(EXIT_ERROR)
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                assert model_file is not None
+                if backend_used == "lama_onnx":
+                    out_np = _run_lama_onnx(model_file, img_work, mask_work, use_device)
+                else:
+                    out_np, use_device = _run_lama_torchscript(
+                        model_file, img_work, mask_work, use_device
+                    )
+        except SystemExit:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[inpaint_worker] FEHLER: LaMa-Inferenz fehlgeschlagen: {exc}")
+            sys.exit(EXIT_ERROR)
 
-    # Padding wegschneiden, auf [0, 1] clippen, in uint8-BGR zurückwandeln.
-    if out_np.ndim == 4 and out_np.shape[0] == 1:
-        out_np = out_np[0]
-    out_np = np.ascontiguousarray(out_np[:3, :work_height, :work_width].transpose(1, 2, 0))
-    np.clip(out_np, 0.0, 1.0, out=out_np)
-    out_u8 = np.round(out_np * 255.0).astype(np.uint8)
-    out_bgr = cv2.cvtColor(out_u8, cv2.COLOR_RGB2BGR)
+        # Padding wegschneiden, auf [0, 1] clippen, in uint8-BGR zurückwandeln.
+        if out_np.ndim == 4 and out_np.shape[0] == 1:
+            out_np = out_np[0]
+        out_np = np.ascontiguousarray(out_np[:3, :work_height, :work_width].transpose(1, 2, 0))
+        # ONNX-Exports liefern je nach Export [0..1] oder [0..255]
+        if out_np.size and float(np.nanmax(out_np)) > 1.5:
+            out_np = out_np / 255.0
+        np.clip(out_np, 0.0, 1.0, out=out_np)
+        out_u8 = np.round(out_np * 255.0).astype(np.uint8)
+        out_bgr = cv2.cvtColor(out_u8, cv2.COLOR_RGB2BGR)
 
     # Falls für die Inferenz herunterskaliert wurde: auf Originalgröße hochskalieren.
     if out_bgr.shape[:2] != (height, width):
@@ -250,9 +384,9 @@ def run_inpaint_job(
     cv2.imwrite(str(output_path), final)
 
     result = {
-        "backend_used": "lama",
+        "backend_used": backend_used,
         "device": use_device,
-        "dtype": "float32",
+        "dtype": "uint8" if backend_used == "opencv" else "float32",
         "width": width,
         "height": height,
         "work_width": work_width,
@@ -302,6 +436,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=1536,
         help="Max. Seite nur für den LaMa-Inferenzschritt (proportional runterskalieren; 0 = Originalgröße).",
     )
+    parser.add_argument(
+        "--backend",
+        default="auto",
+        choices=["auto", "lama_onnx", "lama_ts", "opencv"],
+        help="Backend-Wahl (Default: auto = ONNX -> TorchScript -> OpenCV-Fallback).",
+    )
     return parser
 
 
@@ -317,6 +457,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             dilate=args.dilate,
             feather=args.feather,
             max_side=args.max_side,
+            backend=args.backend,
         )
     except FileNotFoundError as exc:
         _log(f"[inpaint_worker] FEHLER: {exc}")

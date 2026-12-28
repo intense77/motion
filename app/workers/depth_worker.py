@@ -33,6 +33,9 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_BACKEND_MISSING = 2
 
+# Prozess-lokaler Modell-Cache (aktiv im warm_worker-Modus; im subprocess-Modus mit Prozessende frei).
+_DA3_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
+
 
 def _log(msg: str) -> None:
     """Kurze Statusmeldung auf stderr (stdout bleibt für JSON reserviert)."""
@@ -202,7 +205,11 @@ def _run_da3(
             else ["CPUExecutionProvider"]
         )
         try:
-            session = ort.InferenceSession(str(model_path), providers=providers)
+            cache_key = ("onnx", str(model_path), device)
+            session = _DA3_MODEL_CACHE.get(cache_key)
+            if session is None:
+                session = ort.InferenceSession(str(model_path), providers=providers)
+                _DA3_MODEL_CACHE[cache_key] = session
         except Exception as exc:  # noqa: BLE001
             _log(f"[depth_worker] FEHLER: ONNX-Session konnte nicht erstellt werden: {exc}")
             sys.exit(EXIT_ERROR)
@@ -247,11 +254,15 @@ def _run_da3(
             # stdout strikt für die JSON-Zeile reservieren: DA3/torch-Ausgaben
             # (Progress, Warnungen) laufen über stderr.
             with contextlib.redirect_stdout(sys.stderr):
-                DepthAnything3 = _import_da3()
-                model = DepthAnything3.from_pretrained(
-                    str(load_dir), local_files_only=True
-                )
-                model = model.to(torch_device).eval()
+                cache_key = ("torch", str(load_dir), str(torch_device))
+                model = _DA3_MODEL_CACHE.get(cache_key)
+                if model is None:
+                    DepthAnything3 = _import_da3()
+                    model = DepthAnything3.from_pretrained(
+                        str(load_dir), local_files_only=True
+                    )
+                    model = model.to(torch_device).eval()
+                    _DA3_MODEL_CACHE[cache_key] = model
                 with torch.inference_mode():
                     if torch_device.type == "cuda" and dtype_name == "float16":
                         # Kein bf16 auf sm_75 (Turing): nur float16-Autocast.

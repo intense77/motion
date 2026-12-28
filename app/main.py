@@ -49,6 +49,7 @@ from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from app.hardware import REPO_ROOT, ResolvedProfile, resolve_profile
 from app.render_export import compute_loop_frame_count, encode_frame_dir
+from app.worker_pool import WarmWorkerPool
 
 # 1) MIME-Typ für .js setzen, BEVOR StaticFiles gemountet wird.
 mimetypes.add_type("text/javascript", ".js")
@@ -135,6 +136,7 @@ _STALE_EXPORT_MAX_AGE_SEC: float = max(1, int(os.environ.get("DOCU_STALE_EXPORT_
 # ---------------------------------------------------------------------------
 _GLOBAL_DEVICE_LOCK = asyncio.Lock()
 _DEVICE_LOCKS: dict[str, asyncio.Lock] = {}
+_WARM_POOL = WarmWorkerPool()
 _PROJECT_LOCKS_GUARD = threading.Lock()
 _PROJECT_LOCKS: dict[str, threading.Lock] = {}
 
@@ -241,6 +243,46 @@ async def _run_worker_subprocess(
     return stdout, stderr
 
 
+def _parse_worker_stdout_json(stdout: bytes) -> dict[str, Any]:
+    """Letzte JSON-Zeile aus dem Worker-stdout extrahieren."""
+    for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                return parsed
+    return {}
+
+
+async def _run_ai_job(
+    kind: str,
+    device: str,
+    cmd: list[str],
+    kwargs: dict[str, Any],
+    label: str,
+    timeout_sec: float | None = None,
+) -> dict[str, Any]:
+    """KI-Job je nach Profil über warm_worker (Workstation) oder Subprozess (Museum) ausführen."""
+    timeout = _WORKER_TIMEOUT_SEC if timeout_sec is None else float(timeout_sec)
+    if PROFILE.execution_mode == "warm_worker" and PROFILE.keep_models_warm:
+        async with _device_lock(device):
+            try:
+                return await _WARM_POOL.run(kind, device, kwargs, timeout_sec=timeout)
+            except asyncio.TimeoutError as exc:
+                raise HTTPException(
+                    status_code=504,
+                    detail=f"{label} hat das Zeitlimit ({int(timeout)} s) überschritten und wurde beendet.",
+                ) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    stdout, _stderr = await _run_worker_subprocess(cmd, device, label, timeout_sec=timeout)
+    return _parse_worker_stdout_json(stdout)
+
+
 def _cleanup_stale_exports(max_age_sec: float = _STALE_EXPORT_MAX_AGE_SEC) -> int:
     """Verwaiste _export_<id>-Ordner aus abgebrochenen Exports aufräumen."""
     if not PROJECTS_DIR.is_dir():
@@ -309,11 +351,11 @@ def _sanitize_asset_name(value: Any) -> str | None:
     return name
 
 
-def _resolve_job_device(payload: dict[str, Any]) -> str:
+def _resolve_job_device(payload: dict[str, Any], default_device: str | None = None) -> str:
     """Gerät für KI-Worker aus dem Payload validieren (nur Profil-Geräte oder 'cpu')."""
     raw = payload.get("device")
     if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return PROFILE.interactive_device
+        return default_device or PROFILE.interactive_device
     if not isinstance(raw, str):
         raise HTTPException(status_code=400, detail="'device' muss eine Zeichenkette sein.")
     device = raw.strip()
@@ -349,7 +391,10 @@ def _deep_merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     _cleanup_stale_exports()
-    yield
+    try:
+        yield
+    finally:
+        await _WARM_POOL.shutdown()
 
 
 app = FastAPI(title="docu-motion", version="0.1.0", lifespan=_lifespan)
@@ -603,20 +648,18 @@ async def project_depth(
         "--device", device,
     ]
 
-    stdout, _stderr = await _run_worker_subprocess(cmd, device, "depth_worker")
-
-    # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
-    result: dict[str, Any] = {}
-    for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError:
-                parsed = None
-            if isinstance(parsed, dict):
-                result = parsed
-                break
+    result = await _run_ai_job(
+        kind="depth",
+        device=device,
+        cmd=cmd,
+        kwargs={
+            "input_path": str(input_path),
+            "output_path": str(output_path),
+            "backend": backend,
+            "device": device,
+        },
+        label="depth_worker",
+    )
 
     # project.json aktualisieren: assets.depth = "depth_16bit.png" (atomar).
     with _project_lock(project_id):
@@ -690,20 +733,22 @@ async def project_segment(
         # Kandidaten flach direkt im Projektordner ablegen (mask_0.png, mask_1.png, ...).
         cmd += ["--multimask", "--candidates-dir", str(project_dir)]
 
-    stdout, _stderr = await _run_worker_subprocess(cmd, device, "sam_worker")
-
-    # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
-    result: dict[str, Any] = {}
-    for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError:
-                parsed = None
-            if isinstance(parsed, dict):
-                result = parsed
-                break
+    result = await _run_ai_job(
+        kind="sam",
+        device=device,
+        cmd=cmd,
+        kwargs={
+            "input_path": str(input_path),
+            "output_path": str(output_path),
+            "device": device,
+            "points": json.dumps(points, ensure_ascii=False) if points is not None else None,
+            "box": json.dumps(box, ensure_ascii=False) if box is not None else None,
+            "multimask": multimask,
+            "candidates_dir": str(project_dir) if multimask else None,
+            "feather": feather,
+        },
+        label="sam_worker",
+    )
 
     # project.json aktualisieren: assets.mask (+ Kandidatenliste, atomar).
     with _project_lock(project_id):
@@ -1295,7 +1340,15 @@ async def project_inpaint(
     dilate = _int_field("dilate", 10)
     feather = _int_field("feather", 4)
     max_side = _int_field("max_side", PROFILE.max_work_px)
-    device = _resolve_job_device(payload)
+    backend = str(payload.get("backend") or "auto").lower().strip()
+    if backend not in ("auto", "lama_onnx", "lama_ts", "opencv"):
+        raise HTTPException(
+            status_code=400,
+            detail="backend muss auto, lama_onnx, lama_ts oder opencv sein.",
+        )
+    # Dual-GPU-Routing: High-Res-Inpaint (target="stage") nutzt batch_device (cuda:1 auf Workstation).
+    default_dev = PROFILE.batch_device if target == "stage" else PROFILE.interactive_device
+    device = _resolve_job_device(payload, default_device=default_dev)
 
     output_path = project_dir / "bg_clean.png"
     cmd = [
@@ -1307,22 +1360,25 @@ async def project_inpaint(
         "--dilate", str(dilate),
         "--feather", str(feather),
         "--max-side", str(max_side),
+        "--backend", backend,
     ]
 
-    stdout, _stderr = await _run_worker_subprocess(cmd, device, "inpaint_worker")
-
-    # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
-    result: dict[str, Any] = {}
-    for line in reversed(stdout.decode("utf-8", errors="replace").splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError:
-                parsed = None
-            if isinstance(parsed, dict):
-                result = parsed
-                break
+    result = await _run_ai_job(
+        kind="inpaint",
+        device=device,
+        cmd=cmd,
+        kwargs={
+            "input_path": str(input_path),
+            "mask_path": str(mask_path),
+            "output_path": str(output_path),
+            "device": device,
+            "dilate": dilate,
+            "feather": feather,
+            "max_side": max_side,
+            "backend": backend,
+        },
+        label="inpaint_worker",
+    )
 
     # project.json aktualisieren: assets.bg_clean = "bg_clean.png" (atomar).
     with _project_lock(project_id):
