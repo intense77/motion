@@ -42,7 +42,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from app.hardware import REPO_ROOT, ResolvedProfile, resolve_profile
-from app.render_export import encode_frame_dir
+from app.render_export import compute_loop_frame_count, encode_frame_dir
 
 # 1) MIME-Typ für .js setzen, BEVOR StaticFiles gemountet wird.
 mimetypes.add_type("text/javascript", ".js")
@@ -1137,6 +1137,8 @@ async def project_export_selftest(project_id: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _MAX_FRAME_BYTES = 32 * 1024 * 1024  # 32 MB pro Frame
+MAX_EXPORT_OUTPUT_FRAMES = 18000  # Schutz gegen versehentliche Riesen-Exports
+_ALLOWED_LOOP_MODES = ("none", "pingpong", "crossfade")
 
 
 def _validate_export_id(export_id: str) -> str:
@@ -1210,6 +1212,43 @@ async def export_start(
     if isinstance(crf_or_cq, bool) or not isinstance(crf_or_cq, int):
         raise HTTPException(status_code=400, detail="crf_or_cq muss eine ganze Zahl sein.")
 
+    # --- Loop-Parameter (optional; Defaults -> volle Abwärtskompatibilität) --
+    loop_mode = body.get("loop_mode", "none")
+    if not isinstance(loop_mode, str) or loop_mode not in _ALLOWED_LOOP_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"loop_mode muss eine der Zeichenketten {', '.join(_ALLOWED_LOOP_MODES)} sein.",
+        )
+
+    loop_count = body.get("loop_count", 1)
+    if (
+        isinstance(loop_count, bool)
+        or not isinstance(loop_count, int)
+        or not (1 <= loop_count <= 10)
+    ):
+        raise HTTPException(status_code=400, detail="loop_count muss eine ganze Zahl in 1..10 sein.")
+
+    loop_hold_sec = body.get("loop_hold_sec", 0.0)
+    if (
+        isinstance(loop_hold_sec, bool)
+        or not isinstance(loop_hold_sec, (int, float))
+        or not math.isfinite(float(loop_hold_sec))
+        or not (0.0 <= float(loop_hold_sec) <= 5.0)
+    ):
+        raise HTTPException(status_code=400, detail="loop_hold_sec muss eine endliche Zahl in 0.0..5.0 sein.")
+
+    loop_fade_sec = body.get("loop_fade_sec", 1.0)
+    if (
+        isinstance(loop_fade_sec, bool)
+        or not isinstance(loop_fade_sec, (int, float))
+        or not math.isfinite(float(loop_fade_sec))
+        or not (0.1 <= float(loop_fade_sec) <= 5.0)
+    ):
+        raise HTTPException(status_code=400, detail="loop_fade_sec muss eine endliche Zahl in 0.1..5.0 sein.")
+
+    loop_hold_sec = float(loop_hold_sec)
+    loop_fade_sec = float(loop_fade_sec)
+
     # --- Encoder nur aus den im Profil verfügbaren Werten -------------------
     available = list(PROFILE.available_encoders or [])
     encoder_req = body.get("encoder")
@@ -1254,6 +1293,10 @@ async def export_start(
         "encoder_requested": encoder_req,
         "crf_or_cq": crf_or_cq,
         "extension": ext,
+        "loop_mode": loop_mode,
+        "loop_count": loop_count,
+        "loop_hold_sec": loop_hold_sec,
+        "loop_fade_sec": loop_fade_sec,
     }
     _atomic_write_json(export_dir / "meta.json", meta)
 
@@ -1326,9 +1369,50 @@ async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
         crf_or_cq = 20
     encoder = meta.get("encoder_requested")
 
+    # Loop-Werte defensiv aus meta.json nachziehen (Defaults = Abwärtskompatibilität).
+    loop_mode = meta.get("loop_mode", "none")
+    if not isinstance(loop_mode, str) or loop_mode not in _ALLOWED_LOOP_MODES:
+        loop_mode = "none"
+    loop_count = meta.get("loop_count", 1)
+    if isinstance(loop_count, bool) or not isinstance(loop_count, int) or not (1 <= loop_count <= 10):
+        loop_count = 1
+    try:
+        loop_hold_sec = float(meta.get("loop_hold_sec", 0.0))
+    except (TypeError, ValueError):
+        loop_hold_sec = 0.0
+    if not math.isfinite(loop_hold_sec) or not (0.0 <= loop_hold_sec <= 5.0):
+        loop_hold_sec = 0.0
+    try:
+        loop_fade_sec = float(meta.get("loop_fade_sec", 1.0))
+    except (TypeError, ValueError):
+        loop_fade_sec = 1.0
+    if not math.isfinite(loop_fade_sec) or not (0.1 <= loop_fade_sec <= 5.0):
+        loop_fade_sec = 1.0
+
+    # Schutz gegen versehentliche Riesen-Exports (Output-Frame-Zahl berechnen).
+    fps_check = int(fps) if fps and fps > 0 else 25
+    estimated_frames = compute_loop_frame_count(
+        frame_count, fps_check, loop_mode, loop_count, loop_hold_sec, loop_fade_sec
+    )
+    if estimated_frames > MAX_EXPORT_OUTPUT_FRAMES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Loop-Export zu groß: geschätzte Ausgabe {estimated_frames} Frames "
+                f"über Limit {MAX_EXPORT_OUTPUT_FRAMES}. loop_mode/loop_count reduzieren."
+            ),
+        )
+
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     ext = ".mov" if encoder == "prores_ks" else ".mp4"
-    output_path = EXPORTS_DIR / f"{project_id}_{timestamp}_{export_id[:6]}{ext}"
+    # Bei Loops einen kurzen Suffix anhängen (ohne die Bereinigung zu umgehen:
+    # Suffix besteht nur aus zulässigen Datei-Zeichen).
+    loop_suffix = ""
+    if loop_mode != "none":
+        loop_suffix = f"_{loop_mode}"
+        if loop_count > 1:
+            loop_suffix += f"_{loop_count}x"
+    output_path = EXPORTS_DIR / f"{project_id}_{timestamp}_{export_id[:6]}{loop_suffix}{ext}"
 
     try:
         # encode_frame_dir ist blockierend (ffmpeg-Subprozess) -> Thread abseits
@@ -1340,6 +1424,10 @@ async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
             fps=fps,
             encoder=encoder,
             crf_or_cq=crf_or_cq,
+            loop_mode=loop_mode,
+            loop_count=loop_count,
+            loop_hold_sec=loop_hold_sec,
+            loop_fade_sec=loop_fade_sec,
         )
         out_file = Path(result["output_path"])
         size_bytes = out_file.stat().st_size if out_file.is_file() else 0
@@ -1350,6 +1438,9 @@ async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
             "fallback_triggered": result["fallback_triggered"],
             "frames": result["frames"],
             "size_bytes": size_bytes,
+            "loop_mode": loop_mode,
+            "loop_count": loop_count,
+            "duration_sec": round(result["frames"] / fps, 2) if fps > 0 else None,
         }
     except (RuntimeError, FileNotFoundError, OSError) as exc:
         raise HTTPException(status_code=500, detail=f"Export fehlgeschlagen: {exc}") from exc

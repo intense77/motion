@@ -3192,6 +3192,78 @@ async function boot() {
     s.classList.toggle('error', !!isError);
   }
 
+  // ---------- Loop-Einstellungen für Video-Export ----------
+
+  function clampNum(v, lo, hi, fallback) {
+    const n = parseFloat(v);
+    if (!isFinite(n)) return fallback;
+    return Math.min(hi, Math.max(lo, n));
+  }
+
+  function getExportLoopSettings() {
+    const modeEl = el('export-loop-mode');
+    let loopMode = (modeEl && modeEl.value) || 'none';
+    if (['none', 'pingpong', 'crossfade'].indexOf(loopMode) === -1) loopMode = 'none';
+    return {
+      loopMode,
+      loopCount: Math.round(clampNum(el('export-loop-count')?.value, 1, 10, 1)),
+      holdSec: clampNum(el('export-loop-hold')?.value, 0, 5, 0),
+      fadeSec: clampNum(el('export-loop-fade')?.value, 0.2, 5, 1.0),
+    };
+  }
+
+  // Spiegelt compute_loop_frame_count() im Backend (app/render_export.py) exakt.
+  function computeLoopFrameCount(baseFrames, fps, loopMode, loopCount, holdSec, fadeSec) {
+    fps = Math.max(1, Math.round(fps));
+    loopCount = Math.max(1, loopCount);
+    const hold = Math.max(0, Math.round(Math.max(0, holdSec) * fps));
+    if (loopMode === 'none' || baseFrames <= 1) return baseFrames;
+    if (loopMode === 'pingpong') return loopCount * 2 * (baseFrames - 1 + hold);
+    // crossfade
+    if (baseFrames < 4) return baseFrames;
+    const fade = Math.max(1, Math.min(Math.round(Math.max(0, fadeSec) * fps), Math.floor((baseFrames - 1) / 2)));
+    return loopCount * (baseFrames - fade);
+  }
+
+  function formatDe(v, digits) {
+    return v.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
+
+  function updateExportLoopUi() {
+    const { loopMode, loopCount, holdSec, fadeSec } = getExportLoopSettings();
+    const optionsWrap = el('export-loop-options');
+    const holdWrap = el('export-loop-hold-wrap');
+    const fadeWrap = el('export-loop-fade-wrap');
+    const summary = el('export-loop-summary');
+    if (optionsWrap) optionsWrap.hidden = loopMode === 'none';
+    if (holdWrap) holdWrap.hidden = loopMode !== 'pingpong';
+    if (fadeWrap) fadeWrap.hidden = loopMode !== 'crossfade';
+    if (!summary) return;
+
+    const fpsEl = el('export-fps');
+    const fps = Math.max(1, Math.round(parseFloat(fpsEl ? fpsEl.value : '') || 25));
+    const duration = Math.max(1.0, parseFloat(el('duration')?.value) || 6.0);
+    // Basis-Frames exakt wie im btn-export-video-Handler (totalFrames)
+    const baseFrames = Math.max(2, Math.round(duration * fps));
+    const total = computeLoopFrameCount(baseFrames, fps, loopMode, loopCount, holdSec, fadeSec);
+    const seconds = total / fps;
+
+    let txt = '';
+    if (loopMode === 'pingpong') {
+      txt = `Ergebnis: ca. ${formatDe(seconds, 1)} Sek. (${formatDe(total, 0)} Frames, ${loopCount}× Ping-Pong)`;
+    } else if (loopMode === 'crossfade') {
+      // Tatsächlich verwendeten Fade-Wert anzeigen (kann auf (N - 1) // 2 gekappt sein)
+      const fade = Math.max(1, Math.min(Math.round(Math.max(0, fadeSec) * fps), Math.floor((baseFrames - 1) / 2)));
+      txt = `Ergebnis: ca. ${formatDe(seconds, 1)} Sek. (${formatDe(total, 0)} Frames, ${loopCount}× Überblendung, eff. ${formatDe(fade / fps, 1)} Sek.)`;
+    } else {
+      txt = `Ergebnis: ca. ${formatDe(seconds, 1)} Sek. (${formatDe(total, 0)} Frames, 1× Durchlauf)`;
+    }
+    if (total > 18000) {
+      txt += ' ⚠ Sehr viele Frames – der Export kann sehr lange dauern.';
+    }
+    summary.textContent = txt;
+  }
+
   // Encoder-Liste vom Backend holen; ohne Backend (Offline) bleiben Export-Kontrollen deaktiviert
   async function setupExportEncoderOptions() {
     const sel = el('export-encoder');
@@ -3234,6 +3306,7 @@ async function boot() {
     const outH = Math.max(2, parseInt(parts[1], 10) || 1080);
     const encoder = el('export-encoder').disabled ? null : el('export-encoder').value;
     const crf = Math.min(30, Math.max(14, parseInt(el('export-quality').value, 10) || 20));
+    const loopSettings = getExportLoopSettings();
 
     // Aktuellen Zustand sichern, um ihn nach dem Export exakt wiederherzustellen
     const prevPixelRatio = renderer.getPixelRatio();
@@ -3274,7 +3347,13 @@ async function boot() {
       const start = await apiJson(`/api/projects/${pid}/export/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fps, width: outW, height: outH, encoder, crf_or_cq: crf }),
+        body: JSON.stringify({
+          fps, width: outW, height: outH, encoder, crf_or_cq: crf,
+          loop_mode: loopSettings.loopMode,
+          loop_count: loopSettings.loopCount,
+          loop_hold_sec: loopSettings.holdSec,
+          loop_fade_sec: loopSettings.fadeSec,
+        }),
         signal,
       });
       exportId = start.export_id;
@@ -3297,6 +3376,9 @@ async function boot() {
         setExportStatus(`Frame ${i + 1} / ${totalFrames}`);
       }
 
+      if (loopSettings.loopMode !== 'none') {
+        setExportStatus('Video & Schleife werden zusammengesetzt …');
+      }
       const fin = await apiJson(`/api/projects/${pid}/export/${encodeURIComponent(exportId)}/finish`, {
         method: 'POST',
         signal,
@@ -3304,6 +3386,8 @@ async function boot() {
       exportId = null; // finish hat das Arbeitsverzeichnis bereits wieder entfernt
       let msg = `Fertig: ${fin.filename} · ${fin.encoder_used} · ${(fin.size_bytes / 1048576).toFixed(1)} MB`;
       if (fin.fallback_triggered) msg += ' (Fallback-Encoder wurde genutzt)';
+      if (typeof fin.duration_sec === 'number') msg += ` · ca. ${formatDe(fin.duration_sec, 1)} Sek.`;
+      if (typeof fin.frames === 'number') msg += ` · ${formatDe(fin.frames, 0)} Frames`;
       setExportStatus(msg);
       showToast(`Video-Export fertig: ${fin.filename}`, 'ok');
       dlLink.href = fin.download_url;
@@ -3336,6 +3420,15 @@ async function boot() {
       renderAtProgress(prevProgress, prevProgress * state.duration);
     }
   });
+
+  // Loop-Regler aktualisieren die Vorschau (jeweils nur falls das Element existiert)
+  ['export-loop-mode', 'export-loop-count', 'export-loop-hold', 'export-loop-fade', 'duration', 'export-fps'].forEach((id) => {
+    const node = el(id);
+    if (!node) return;
+    node.addEventListener('input', updateExportLoopUi);
+    node.addEventListener('change', updateExportLoopUi);
+  });
+  updateExportLoopUi(); // Einmaliger Aufruf beim Init
 
   setupExportEncoderOptions();
 

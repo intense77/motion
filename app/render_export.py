@@ -195,6 +195,114 @@ class FrameVideoExporter:
             self._proc = None
 
 
+# ------------------------------------------------------------- Loop-Helfer
+
+def compute_loop_frame_count(
+    n_frames: int,
+    fps: int,
+    loop_mode: str = "none",
+    loop_count: int = 1,
+    loop_hold_sec: float = 0.0,
+    loop_fade_sec: float = 1.0,
+) -> int:
+    """Reine Berechnung: Anzahl der Output-Frames für einen Loop-Modus.
+
+    ``loop_mode="none"`` ignoriert ``loop_count`` bewusst (einmaliger Durchlauf).
+    """
+    if loop_mode not in ("none", "pingpong", "crossfade"):
+        raise ValueError(f"Unbekannter loop_mode: {loop_mode!r}")
+    n_frames = int(n_frames)
+    fps = int(fps)
+    loop_count = max(1, int(loop_count))
+    hold = max(0, int(round(max(0.0, float(loop_hold_sec)) * fps)))
+
+    if loop_mode == "none" or n_frames <= 1:
+        return n_frames
+    if loop_mode == "pingpong":
+        return loop_count * 2 * (n_frames - 1 + hold)
+    # crossfade
+    if n_frames < 4:
+        return n_frames
+    fade = max(1, min(int(round(max(0.0, float(loop_fade_sec)) * fps)), (n_frames - 1) // 2))
+    return loop_count * (n_frames - fade)
+
+
+def _blend_frame_bytes(tail_bytes: bytes, head_bytes: bytes, alpha: float, input_codec: str) -> bytes:
+    """Zwei Frame-Bytes mit ``alpha`` überblenden und im Input-Codec zurückgeben."""
+    import cv2
+    import numpy as np
+
+    tail_img = cv2.imdecode(np.frombuffer(tail_bytes, np.uint8), cv2.IMREAD_COLOR)
+    head_img = cv2.imdecode(np.frombuffer(head_bytes, np.uint8), cv2.IMREAD_COLOR)
+    if tail_img is None or head_img is None or tail_img.shape != head_img.shape:
+        raise ValueError("Crossfade-Frame-Bytes sind ungültig oder haben unterschiedliche Größen.")
+
+    blended = cv2.addWeighted(tail_img, 1.0 - alpha, head_img, alpha, 0.0)
+
+    if input_codec.lower() == "png":
+        ok, buf = cv2.imencode(".png", blended)
+    else:
+        ok, buf = cv2.imencode(".jpg", blended, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    if not ok:
+        raise RuntimeError("Crossfade-Frame konnte nicht encodiert werden.")
+    return buf.tobytes()
+
+
+def _iter_loop_frames(
+    frame_files: Sequence[Path],
+    fps: int,
+    input_codec: str,
+    loop_mode: str,
+    loop_count: int,
+    loop_hold_sec: float,
+    loop_fade_sec: float,
+):
+    """Generator: streamt Frame-Bytes gemäß Loop-Modus (kein doppelter RAM).
+
+    Wird pro Encoder-Versuch frisch durchlaufen, da ``encode_frame_dir``
+    den Generator bei jedem Aufruf von ``_run`` neu erzeugt.
+    """
+    n = len(frame_files)
+    if loop_mode == "none" or n <= 1 or (loop_mode == "crossfade" and n < 4):
+        for p in frame_files:
+            yield p.read_bytes()
+        return
+
+    loop_count = max(1, int(loop_count))
+
+    if loop_mode == "pingpong":
+        hold = max(0, int(round(max(0.0, float(loop_hold_sec)) * fps)))
+        for _ in range(loop_count):
+            if hold > 0:
+                first_bytes = frame_files[0].read_bytes()
+                for _ in range(hold):
+                    yield first_bytes
+            for i in range(0, n - 1):
+                yield frame_files[i].read_bytes()
+            if hold > 0:
+                last_bytes = frame_files[n - 1].read_bytes()
+                for _ in range(hold):
+                    yield last_bytes
+            for i in range(n - 1, 0, -1):
+                yield frame_files[i].read_bytes()
+        return
+
+    # crossfade
+    fade = max(1, min(int(round(max(0.0, float(loop_fade_sec)) * fps)), (n - 1) // 2))
+    for _ in range(loop_count):
+        for i in range(fade, n - fade):
+            yield frame_files[i].read_bytes()
+        for k in range(fade):
+            t = (k + 1) / (fade + 1)
+            alpha = t * t * (3.0 - 2.0 * t)  # smoothstep
+            yield _blend_frame_bytes(
+                frame_files[n - fade + k].read_bytes(),
+                frame_files[k].read_bytes(),
+                alpha,
+                input_codec,
+            )
+
+
 def encode_frame_dir(
     frames_dir: str | Path,
     output_path: str | Path,
@@ -203,6 +311,10 @@ def encode_frame_dir(
     input_codec: str = "png",
     crf_or_cq: int = 20,
     fallback_encoder: str = "libx264",
+    loop_mode: str = "none",
+    loop_count: int = 1,
+    loop_hold_sec: float = 0.0,
+    loop_fade_sec: float = 1.0,
 ) -> dict[str, Any]:
     """Sortierte PNGs aus ``frames_dir`` encodieren.
 
@@ -210,7 +322,12 @@ def encode_frame_dir(
     API-Mismatch) wird automatisch **einmal** mit ``fallback_encoder``
     (Default: libx264) wiederholt.
 
-    Rückgabe: ``{encoder_used, fallback_triggered, output_path, frames}``.
+    Loop-Parameter (abwärtskompatibel, Default ``"none"``):
+    ``loop_mode`` ∈ {none, pingpong, crossfade}, ``loop_count``,
+    ``loop_hold_sec`` (Ping-Pong-Halt), ``loop_fade_sec`` (Crossfade-Dauer).
+
+    Rückgabe: ``{encoder_used, fallback_triggered, output_path, frames,
+    loop_mode, loop_count}``.
     """
     frames_dir = Path(frames_dir)
     frame_files = sorted(
@@ -233,8 +350,11 @@ def encode_frame_dir(
             fallback_encoder=fallback_encoder,
         )
         with exporter as exp:
-            for frame in frame_files:
-                exp.write_frame(frame.read_bytes())
+            for frame_bytes in _iter_loop_frames(
+                frame_files, fps, input_codec, loop_mode, loop_count,
+                loop_hold_sec, loop_fade_sec,
+            ):
+                exp.write_frame(frame_bytes)
         actual = exp.encoder_used or enc
         return actual, exp.frames_written
 
@@ -257,6 +377,8 @@ def encode_frame_dir(
         "fallback_triggered": fallback_triggered,
         "output_path": str(Path(output_path).with_suffix(".mp4" if encoder_used != "prores_ks" else ".mov")),
         "frames": frames,
+        "loop_mode": loop_mode,
+        "loop_count": loop_count,
     }
 
 
