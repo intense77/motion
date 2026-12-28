@@ -6,6 +6,7 @@ Endpunkte:
   POST /api/projects                              -> Bild-Upload, legt Projekt an
   GET  /api/projects/{project_id}                 -> project.json lesen
   PUT  /api/projects/{project_id}                 -> project.json aktualisieren
+  DELETE /api/projects/{project_id}               -> Projektordner löschen
   GET  /api/projects/{project_id}/files/{filename} -> Projektdatei ausliefern
   POST /api/projects/{project_id}/depth             -> Tiefen-Schätzung (Worker-Subprozess)
   POST /api/projects/{project_id}/export-selftest   -> Encoder-Kurztest (encode_frame_dir)
@@ -13,7 +14,9 @@ Endpunkte:
   POST /api/projects/{project_id}/export/{export_id}/frame/{index} -> PNG-Frame-Upload
   POST /api/projects/{project_id}/export/{export_id}/finish          -> Frames -> Video
   DELETE /api/projects/{project_id}/export/{export_id}                -> Export verwerfen
+  GET  /api/exports                               -> Fertige Export-Videos auflisten
   GET  /api/exports/{filename}                    -> Export-Video als Download
+  DELETE /api/exports/{filename}                  -> Export-Video löschen
 
 Danach wird ``web/`` als statisches Frontend unter ``/`` gemountet.
 """
@@ -21,6 +24,7 @@ Danach wird ``web/`` als statisches Frontend unter ``/`` gemountet.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import math
 import mimetypes
@@ -29,6 +33,8 @@ import re
 import secrets
 import shutil
 import sys
+import threading
+import time
 import uuid
 from dataclasses import asdict
 from io import BytesIO
@@ -115,14 +121,31 @@ PROJECTS_DIR: Path = _resolve_projects_dir(PROFILE)
 EXPORTS_DIR: Path = REPO_ROOT / "exports"
 EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
+# Laufzeit-Limits (per Umgebungsvariable überschreibbar)
+_WORKER_TIMEOUT_SEC: float = float(os.environ.get("DOCU_WORKER_TIMEOUT_SEC", "300"))
+_MAX_UPLOAD_BYTES: int = max(1, int(os.environ.get("DOCU_MAX_UPLOAD_MB", "64"))) * 1024 * 1024
+_STALE_EXPORT_MAX_AGE_SEC: float = max(1, int(os.environ.get("DOCU_STALE_EXPORT_HOURS", "24"))) * 3600
+
 
 # ---------------------------------------------------------------------------
 # Geräte-Locks: pro Gerät ein asyncio.Lock. Im Museum-Profil (execution_mode
 # == "subprocess") bzw. wenn profile.single_gpu_job_lock gesetzt ist, wird
 # stattdessen EIN globales Lock verwendet (eine GPU-Job-Sperre insgesamt).
+# Zusätzlich schützt ein leichtgewichtiges Pro-Projekt-Lock project.json-Updates.
 # ---------------------------------------------------------------------------
 _GLOBAL_DEVICE_LOCK = asyncio.Lock()
 _DEVICE_LOCKS: dict[str, asyncio.Lock] = {}
+_PROJECT_LOCKS_GUARD = threading.Lock()
+_PROJECT_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _project_lock(project_id: str) -> threading.Lock:
+    """Thread-sicheres Lock pro Projekt-ID für atomare project.json-Updates."""
+    with _PROJECT_LOCKS_GUARD:
+        lock = _PROJECT_LOCKS.get(project_id)
+        if lock is None:
+            lock = _PROJECT_LOCKS[project_id] = threading.Lock()
+        return lock
 
 
 def _use_global_lock() -> bool:
@@ -162,11 +185,85 @@ def _project_dir(project_id: str) -> Path:
     return project_dir
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomar schreiben: eindeutige Temp-Datei im Zielordner, dann os.replace."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    """Atomar schreiben: temporäre Datei im Zielordner, dann rename."""
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    """Atomar schreiben: eindeutige Temp-Datei im Zielordner, dann rename."""
+    encoded = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    _atomic_write_bytes(path, encoded)
+
+
+async def _run_worker_subprocess(
+    cmd: list[str],
+    device: str,
+    label: str,
+    timeout_sec: float | None = None,
+) -> tuple[bytes, bytes]:
+    """KI-Worker unter Geräte-Lock mit Timeout starten und im Timeout-Fall beenden."""
+    timeout = _WORKER_TIMEOUT_SEC if timeout_sec is None else float(timeout_sec)
+    async with _device_lock(device):
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(REPO_ROOT),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                pass
+            raise HTTPException(
+                status_code=504,
+                detail=f"{label} hat das Zeitlimit ({int(timeout)} s) überschritten und wurde beendet.",
+            ) from exc
+
+    if proc.returncode != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
+        raise HTTPException(
+            status_code=500,
+            detail=f"{label} endete mit Code {proc.returncode}: {detail}",
+        )
+    return stdout, stderr
+
+
+def _cleanup_stale_exports(max_age_sec: float = _STALE_EXPORT_MAX_AGE_SEC) -> int:
+    """Verwaiste _export_<id>-Ordner aus abgebrochenen Exports aufräumen."""
+    if not PROJECTS_DIR.is_dir():
+        return 0
+    now = time.time()
+    removed = 0
+    for proj in PROJECTS_DIR.iterdir():
+        if not proj.is_dir():
+            continue
+        for child in proj.iterdir():
+            if not child.is_dir() or not child.name.startswith("_export_"):
+                continue
+            try:
+                newest = child.stat().st_mtime
+                meta_file = child / "meta.json"
+                if meta_file.is_file():
+                    newest = max(newest, meta_file.stat().st_mtime)
+                if now - newest > max_age_sec:
+                    shutil.rmtree(child, ignore_errors=True)
+                    removed += 1
+            except OSError:
+                continue
+    return removed
 
 
 def _read_project_json(project_dir: Path) -> dict[str, Any]:
@@ -249,7 +346,13 @@ def _deep_merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # FastAPI-App
 # ---------------------------------------------------------------------------
-app = FastAPI(title="docu-motion", version="0.1.0")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    _cleanup_stale_exports()
+    yield
+
+
+app = FastAPI(title="docu-motion", version="0.1.0", lifespan=_lifespan)
 
 
 @app.get("/api/hardware")
@@ -293,7 +396,22 @@ async def create_project(
     if not file.filename:
         raise HTTPException(status_code=400, detail="Keine Datei übermittelt.")
 
-    raw = await file.read()
+    # Upload in Blöcken lesen, damit übergroße Dateien den RAM nicht sprengen.
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > _MAX_UPLOAD_BYTES:
+            limit_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
+            raise HTTPException(
+                status_code=413,
+                detail=f"Datei zu groß (Limit: {limit_mb} MB).",
+            )
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     if not raw:
         raise HTTPException(status_code=400, detail="Leere Datei.")
 
@@ -414,9 +532,24 @@ def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if "vector_mask" in payload and not _is_valid_vector_mask(payload["vector_mask"]):
         payload.pop("vector_mask", None)
 
-    updated = _deep_merge(current, payload)
-    _atomic_write_json(project_dir / "project.json", updated)
+    with _project_lock(project_id):
+        current = _read_project_json(project_dir)
+        updated = _deep_merge(current, payload)
+        _atomic_write_json(project_dir / "project.json", updated)
     return updated
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: str) -> dict[str, Any]:
+    """Projektordner vollständig entfernen (pfadgesichert)."""
+    project_dir = _project_dir(project_id)
+    with _project_lock(project_id):
+        if not project_dir.is_dir():
+            raise HTTPException(status_code=404, detail="Projekt nicht gefunden.")
+        shutil.rmtree(project_dir)
+    with _PROJECT_LOCKS_GUARD:
+        _PROJECT_LOCKS.pop(project_id, None)
+    return {"id": project_id, "deleted": True}
 
 
 @app.get("/api/projects/{project_id}/files/{filename}")
@@ -470,21 +603,7 @@ async def project_depth(
         "--device", device,
     ]
 
-    async with _device_lock(device):
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(REPO_ROOT),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
-
-    if proc.returncode != 0:
-        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
-        raise HTTPException(
-            status_code=500,
-            detail=f"depth_worker endete mit Code {proc.returncode}: {detail}",
-        )
+    stdout, _stderr = await _run_worker_subprocess(cmd, device, "depth_worker")
 
     # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
     result: dict[str, Any] = {}
@@ -500,13 +619,14 @@ async def project_depth(
                 break
 
     # project.json aktualisieren: assets.depth = "depth_16bit.png" (atomar).
-    meta = _read_project_json(project_dir)
-    assets = meta.get("assets")
-    if not isinstance(assets, dict):
-        assets = {}
-    assets["depth"] = "depth_16bit.png"
-    meta["assets"] = assets
-    _atomic_write_json(project_dir / "project.json", meta)
+    with _project_lock(project_id):
+        meta = _read_project_json(project_dir)
+        assets = meta.get("assets")
+        if not isinstance(assets, dict):
+            assets = {}
+        assets["depth"] = "depth_16bit.png"
+        meta["assets"] = assets
+        _atomic_write_json(project_dir / "project.json", meta)
 
     result["depth_asset"] = "depth_16bit.png"
     return result
@@ -570,21 +690,7 @@ async def project_segment(
         # Kandidaten flach direkt im Projektordner ablegen (mask_0.png, mask_1.png, ...).
         cmd += ["--multimask", "--candidates-dir", str(project_dir)]
 
-    async with _device_lock(device):
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(REPO_ROOT),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
-
-    if proc.returncode != 0:
-        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
-        raise HTTPException(
-            status_code=500,
-            detail=f"sam_worker endete mit Code {proc.returncode}: {detail}",
-        )
+    stdout, _stderr = await _run_worker_subprocess(cmd, device, "sam_worker")
 
     # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
     result: dict[str, Any] = {}
@@ -600,31 +706,32 @@ async def project_segment(
                 break
 
     # project.json aktualisieren: assets.mask (+ Kandidatenliste, atomar).
-    meta = _read_project_json(project_dir)
-    assets = meta.get("assets")
-    if not isinstance(assets, dict):
-        assets = {}
-    assets["mask"] = "mask.png"
-    if multimask:
-        # Flache Kandidatenliste im Projektordner (sortiert nach Index).
-        candidate_names = sorted(
-            (
-                p.name
-                for p in project_dir.glob("mask_*.png")
-                if p.is_file() and _MASK_CANDIDATE_RE.match(p.name)
-            ),
-            key=lambda name: int(name[len("mask_"):-len(".png")]),
-        )
-        assets["mask_candidates"] = candidate_names
-        # Vom Worker gewählte Kandidatendatei vermerken (höchster Score).
-        selected_index = result.get("selected_index")
-        if isinstance(selected_index, int) and f"mask_{selected_index}.png" in candidate_names:
-            assets["mask_selected"] = f"mask_{selected_index}.png"
-    else:
-        assets["mask_candidates"] = []
-        assets.pop("mask_selected", None)
-    meta["assets"] = assets
-    _atomic_write_json(project_dir / "project.json", meta)
+    with _project_lock(project_id):
+        meta = _read_project_json(project_dir)
+        assets = meta.get("assets")
+        if not isinstance(assets, dict):
+            assets = {}
+        assets["mask"] = "mask.png"
+        if multimask:
+            # Flache Kandidatenliste im Projektordner (sortiert nach Index).
+            candidate_names = sorted(
+                (
+                    p.name
+                    for p in project_dir.glob("mask_*.png")
+                    if p.is_file() and _MASK_CANDIDATE_RE.match(p.name)
+                ),
+                key=lambda name: int(name[len("mask_"):-len(".png")]),
+            )
+            assets["mask_candidates"] = candidate_names
+            # Vom Worker gewählte Kandidatendatei vermerken (höchster Score).
+            selected_index = result.get("selected_index")
+            if isinstance(selected_index, int) and f"mask_{selected_index}.png" in candidate_names:
+                assets["mask_selected"] = f"mask_{selected_index}.png"
+        else:
+            assets["mask_candidates"] = []
+            assets.pop("mask_selected", None)
+        meta["assets"] = assets
+        _atomic_write_json(project_dir / "project.json", meta)
 
     result["mask_asset"] = "mask.png"
     return result
@@ -674,19 +781,15 @@ async def project_mask_select(
     if src.parent != project_dir.resolve() or not src.is_file():
         raise HTTPException(status_code=404, detail="Datei nicht gefunden.")
 
-    # Atomar kopieren: Temp-Datei im Zielordner, dann os.replace.
-    tmp_path = project_dir / f".mask_select_{uuid.uuid4().hex}.tmp"
-    try:
-        shutil.copyfile(src, tmp_path)
-        os.replace(tmp_path, project_dir / "mask.png")
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
-    # project.json atomar aktualisieren.
-    assets["mask"] = "mask.png"
-    assets["mask_selected"] = filename
-    meta["assets"] = assets
-    _atomic_write_json(project_dir / "project.json", meta)
+    # Atomar kopieren + project.json atomar aktualisieren.
+    with _project_lock(project_id):
+        _atomic_write_bytes(project_dir / "mask.png", src.read_bytes())
+        meta = _read_project_json(project_dir)
+        assets = meta.get("assets") if isinstance(meta.get("assets"), dict) else {}
+        assets["mask"] = "mask.png"
+        assets["mask_selected"] = filename
+        meta["assets"] = assets
+        _atomic_write_json(project_dir / "project.json", meta)
 
     return {"mask_asset": "mask.png", "mask_selected": filename}
 
@@ -1020,21 +1123,21 @@ def project_vector_mask(project_id: str, payload: dict[str, Any]) -> dict[str, A
     ok, encoded = cv2.imencode(".png", out)
     if not ok:
         raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
-    tmp_path = project_dir / "mask.png.tmp"
-    tmp_path.write_bytes(encoded.tobytes())
-    os.replace(tmp_path, project_dir / "mask.png")
-    tmp_base = project_dir / "mask_base.png.tmp"
-    tmp_base.write_bytes(encoded.tobytes())
-    os.replace(tmp_base, project_dir / "mask_base.png")
+    png_bytes = encoded.tobytes()
+    with _project_lock(project_id):
+        _atomic_write_bytes(project_dir / "mask.png", png_bytes)
+        _atomic_write_bytes(project_dir / "mask_base.png", png_bytes)
 
-    assets["mask"] = "mask.png"
-    assets.pop("mask_selected", None)
-    data["assets"] = assets
-    if "paths" in payload:
-        data["vector_mask"] = {"version": 2, "paths": clean_paths}
-    else:
-        data["vector_mask"] = {"points": clean_points, "roundness": roundness, "mode": mode}
-    _atomic_write_json(project_dir / "project.json", data)
+        data = _read_project_json(project_dir)
+        assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+        assets["mask"] = "mask.png"
+        assets.pop("mask_selected", None)
+        data["assets"] = assets
+        if "paths" in payload:
+            data["vector_mask"] = {"version": 2, "paths": clean_paths}
+        else:
+            data["vector_mask"] = {"points": clean_points, "roundness": roundness, "mode": mode}
+        _atomic_write_json(project_dir / "project.json", data)
 
     return {
         "mask": "mask.png",
@@ -1098,13 +1201,13 @@ def morph_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     ok, encoded = cv2.imencode(".png", out)
     if not ok:
         raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
-    tmp_path = project_dir / "mask.png.tmp"
-    tmp_path.write_bytes(encoded.tobytes())
-    os.replace(tmp_path, project_dir / "mask.png")
-
-    assets["mask"] = "mask.png"
-    data["assets"] = assets
-    _atomic_write_json(project_dir / "project.json", data)
+    with _project_lock(project_id):
+        _atomic_write_bytes(project_dir / "mask.png", encoded.tobytes())
+        data = _read_project_json(project_dir)
+        assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+        assets["mask"] = "mask.png"
+        data["assets"] = assets
+        _atomic_write_json(project_dir / "project.json", data)
 
     coverage = round(float((out > 127).mean()), 4)
     return {"delta_px": delta_px, "mask": "mask.png", "coverage": coverage}
@@ -1137,12 +1240,14 @@ async def project_mask_delete(project_id: str) -> dict[str, Any]:
             path.unlink(missing_ok=True)
             deleted.append(path.name)
 
-    assets = meta.get("assets")
-    if isinstance(assets, dict):
-        for key in ("mask", "mask_candidates", "mask_selected", "bg_clean"):
-            assets.pop(key, None)
-        meta["assets"] = assets
-        _atomic_write_json(project_dir / "project.json", meta)
+    with _project_lock(project_id):
+        meta = _read_project_json(project_dir)
+        assets = meta.get("assets")
+        if isinstance(assets, dict):
+            for key in ("mask", "mask_candidates", "mask_selected", "bg_clean"):
+                assets.pop(key, None)
+            meta["assets"] = assets
+            _atomic_write_json(project_dir / "project.json", meta)
 
     return {"deleted": deleted, "assets": meta.get("assets")}
 
@@ -1204,21 +1309,7 @@ async def project_inpaint(
         "--max-side", str(max_side),
     ]
 
-    async with _device_lock(device):
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(REPO_ROOT),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
-
-    if proc.returncode != 0:
-        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
-        raise HTTPException(
-            status_code=500,
-            detail=f"inpaint_worker endete mit Code {proc.returncode}: {detail}",
-        )
+    stdout, _stderr = await _run_worker_subprocess(cmd, device, "inpaint_worker")
 
     # Worker schreibt das Ergebnis-JSON als letzte stdout-Zeile.
     result: dict[str, Any] = {}
@@ -1234,13 +1325,14 @@ async def project_inpaint(
                 break
 
     # project.json aktualisieren: assets.bg_clean = "bg_clean.png" (atomar).
-    meta = _read_project_json(project_dir)
-    assets = meta.get("assets")
-    if not isinstance(assets, dict):
-        assets = {}
-    assets["bg_clean"] = "bg_clean.png"
-    meta["assets"] = assets
-    _atomic_write_json(project_dir / "project.json", meta)
+    with _project_lock(project_id):
+        meta = _read_project_json(project_dir)
+        assets = meta.get("assets")
+        if not isinstance(assets, dict):
+            assets = {}
+        assets["bg_clean"] = "bg_clean.png"
+        meta["assets"] = assets
+        _atomic_write_json(project_dir / "project.json", meta)
 
     result["bg_clean_asset"] = "bg_clean.png"
     return result
@@ -1621,6 +1713,36 @@ async def export_delete(project_id: str, export_id: str) -> dict[str, Any]:
     return {"export_id": export_id, "deleted": True}
 
 
+@app.get("/api/exports")
+def list_exports() -> list[dict[str, Any]]:
+    """Alle fertigen Export-Videos in EXPORTS_DIR auflisten (neueste zuerst)."""
+    if not EXPORTS_DIR.is_dir():
+        return []
+    entries: list[tuple[float, dict[str, Any]]] = []
+    for path in EXPORTS_DIR.iterdir():
+        if not path.is_file() or not _EXPORT_FILE_RE.match(path.name):
+            continue
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        entries.append(
+            (
+                st.st_mtime,
+                {
+                    "filename": path.name,
+                    "download_url": f"/api/exports/{path.name}",
+                    "size_bytes": st.st_size,
+                    "modified": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(
+                        timespec="seconds"
+                    ),
+                },
+            )
+        )
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in entries]
+
+
 @app.get("/api/exports/{filename}")
 def get_export_file(filename: str) -> FileResponse:
     """Fertiges Export-Video als Download ausliefern (nur .mp4/.mov)."""
@@ -1632,6 +1754,18 @@ def get_export_file(filename: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Export nicht gefunden.")
     media_type = "video/quicktime" if file_path.suffix.lower() == ".mov" else "video/mp4"
     return FileResponse(file_path, media_type=media_type, filename=file_path.name)
+
+
+@app.delete("/api/exports/{filename}")
+def delete_export_file(filename: str) -> dict[str, Any]:
+    """Fertiges Export-Video löschen (nur .mp4/.mov, pfadgesichert)."""
+    if not _EXPORT_FILE_RE.match(filename) or ".." in filename:
+        raise HTTPException(status_code=400, detail="Ungültiger Dateiname.")
+    file_path = (EXPORTS_DIR / filename).resolve()
+    if file_path.parent != EXPORTS_DIR.resolve() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Export nicht gefunden.")
+    file_path.unlink()
+    return {"filename": filename, "deleted": True}
 
 
 # ---------------------------------------------------------------------------
