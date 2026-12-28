@@ -1,0 +1,121 @@
+# docu-motion – Audit-Roadmap
+
+Stand: 2026-12-28 · Basis: Vollständiges Code-Audit (`app/`, `config/`, `web/`, `start.sh`, `AGENTS.md`, `struktur.md`).
+
+Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in **1–2 Dateien** isoliert umgesetzt und gezielt verifiziert werden können.
+
+---
+
+## Phase 1: Kritische Bugfixes & Konsistenz (Priorität: Hoch)
+
+### 1.1 Vektorpfad-Darstellung & CSS-Styling reparieren
+- **Problem:**
+  1. `web/vector-paths.js`: `toCanvasPx()` übernimmt `sharp` nicht -> spitze Ecken werden im Canvas nie als Rauten gezeichnet und in `traceClosedPath()` trotzdem abgerundet (abweichend vom Backend).
+  2. `web/vector-paths.js`: Fallback-Name `'Pfad ' + paths.length + 1` erzeugt `'Pfad 01'`, `'Pfad 11'` statt `'Pfad 1'`, `'Pfad 2'`.
+  3. `web/vector-paths.js` nutzt Klassen wie `vector-path-row` / `mode-badge`, während `web/index.html` `.vector-path-item` / `.vector-path-badge` stylt.
+- **Betroffene Dateien:** `web/vector-paths.js`, `web/index.html`
+- **Verifikation:** Pfad zeichnen, Punkt per Doppelklick auf spitz umschalten (Raute + harte Ecke sichtbar), Pfadliste im Sidebar prüfen.
+
+### 1.2 `av1_nvenc`-Support im Exporter ergänzen (Museum-Profil / Ada `sm_89`)
+- **Problem:** `config/profiles.yaml` und `app/hardware.py` geben `av1_nvenc` frei, `app/render_export.py` wirft aber `ValueError` (kein Fallback auf `libx264`, da nur `RuntimeError` gefangen wird).
+- **Maßnahme:** `av1_nvenc` in `_NVENC_ENCODERS` aufnehmen (oder bei unbekanntem Encoder sauber auf `fallback_encoder` zurückfallen).
+- **Betroffene Dateien:** `app/render_export.py`
+- **Verifikation:** `.venv/bin/python -m app.render_export --selftest --output /tmp/dm_test.mp4`
+
+### 1.3 Dilate-Radius zwischen Inpaint-Worker und Live-Vorschau angleichen
+- **Problem:** `app/workers/inpaint_worker.py` nutzt `cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate, dilate))` (Durchmesser = `dilate`, Radius ≈ `dilate/2`), während die Live-Vorschau in `web/app.js` `dilate` als Radius behandelt (Vorschau wirkt doppelt so breit wie das Ergebnis).
+- **Maßnahme:** Kernelgröße auf `2 * dilate + 1` umstellen (analog zu `morph_mask` in `app/main.py`) und Doku/Slider-Range prüfen.
+- **Betroffene Dateien:** `app/workers/inpaint_worker.py`
+- **Verifikation:** `.venv/bin/python -m app.workers.inpaint_worker --help` + Testlauf mit bekanntem `dilate`-Wert.
+
+### 1.4 `PUT /api/projects/{id}`: `null`-Assets & `device`-Validierung korrigieren
+- **Problem:**
+  1. `_sanitize_asset_name(None)` liefert den String `"null"` statt `None` zu belassen bzw. zu entfernen.
+  2. `device` aus dem JSON-Body in `/depth`, `/segment`, `/inpaint` wird ungeprüft an Subprozesse durchgereicht.
+- **Maßnahme:** `None` in `assets` sauber als `None` behalten (oder entfernen); `device` gegen `set(PROFILE.devices) | {"cpu"}` validieren (sonst HTTP 400).
+- **Betroffene Dateien:** `app/main.py`
+- **Verifikation:** Gezielte API-Requests mit `{"assets": {"depth": null}}` und ungültigem `device`.
+
+### 1.5 `projectDirty`-Tracking & Standardwerte im Frontend vereinheitlichen
+- **Problem:**
+  1. Änderungen an Cutout-Slidern, Cutout-Overlay-Drag, Dauer, `handheld` und Presets setzen `projectDirty` nicht.
+  2. `btn-export-json` exportiert `vector_mask`, `name` und Layer-Assets nicht vollständig.
+  3. Default-Werte (`cutout`, `fgLift`, `bgFillDepth`) weichen leicht zwischen `app/main.py` und `web/app.js` ab.
+  4. Doppelter `/api/hardware`-Abruf beim Start (`initBackend` + `setupExportEncoderOptions`).
+- **Betroffene Dateien:** `web/app.js` (optional `app/main.py` für Default-Abgleich)
+- **Verifikation:** Im Browser Cutout/Preset ändern -> Badge „● Ungespeichert“ erscheint; Netzwerk-Tab zeigt nur 1× `/api/hardware`.
+
+---
+
+## Phase 2: Robustheit, Sicherheit & Kiosk-Betrieb (Priorität: Hoch–Mittel)
+
+### 2.1 Subprozess-Timeouts & sichere atomare Writes im Backend
+- **Problem:**
+  1. `await proc.communicate()` bei `depth_worker`, `sam_worker`, `inpaint_worker` hat kein Timeout – ein hängender CUDA-Worker blockiert `_device_lock` dauerhaft.
+  2. `_atomic_write_json` sowie `mask.png.tmp` / `mask_base.png.tmp` nutzen feste Temp-Namen statt eindeutiger Namen (`uuid4`), was bei parallelen Requests zu Race Conditions führt.
+- **Maßnahme:** Konfigurierbares Timeout (`asyncio.wait_for`, z. B. 300 s) inkl. `proc.kill()` im Timeout-Fall; eindeutige Temp-Dateinamen + Pro-Projekt-`asyncio.Lock` für `project.json`-Updates.
+- **Betroffene Dateien:** `app/main.py`
+- **Verifikation:** Simulierter Worker-Timeout gibt Lock sauber frei; parallele `PUT`-Requests korrumpieren `project.json` nicht.
+
+### 2.2 Upload-Limit & Aufräumen verwaister Export-Ordner
+- **Problem:**
+  1. `POST /api/projects` liest komplette Uploads ohne Größenlimit in den RAM (Risiko auf `museum` mit 16 GB RAM).
+  2. Abgebrochene Exports (Tab geschlossen/Crash) hinterlassen `_export_<id>/`-Ordner mit potenziell Hunderten PNG-Frames dauerhaft auf der Platte.
+- **Maßnahme:** Konfigurierbares Upload-Limit (z. B. 64 MB) mit HTTP 413; beim App-Start (Lifespan) verwaiste `_export_*`-Ordner älter als z. B. 24 h automatisch bereinigen.
+- **Betroffene Dateien:** `app/main.py`
+- **Verifikation:** Übergroßer Upload -> HTTP 413; Dummy-`_export_*`-Ordner mit altem mtime wird beim Start entfernt.
+
+### 2.3 Projekt- und Export-Verwaltung (Löschen / Übersicht)
+- **Problem:** Im Kiosk- und Dauereinsatz wachsen `projects/` und `exports/` unbegrenzt; es gibt weder `DELETE /api/projects/{id}` noch eine Liste/Löschfunktion für `exports/`.
+- **Maßnahme:** Endpunkte `DELETE /api/projects/{project_id}`, `GET /api/exports` und `DELETE /api/exports/{filename}` ergänzen (pfadgesichert, Lock-bewusst) und im UI sparsam anbinden.
+- **Betroffene Dateien:** `app/main.py`, später `web/index.html` + `web/app.js`
+- **Verifikation:** Projekt anlegen und löschen; Export auflisten und löschen.
+
+---
+
+## Phase 3: Hardware-Profile & KI-Pipeline vervollständigen (Priorität: Mittel)
+
+### 3.1 `models_dir` in allen Workern einheitlich aus `hardware.py` auflösen
+- **Problem:** Nur `depth_worker.py` liest `profile.models_dir`; `sam_worker.py` und `inpaint_worker.py` hardcoden `REPO_ROOT / "models"`.
+- **Maßnahme:** Einheitliche Auflösung über `resolve_profile().models_dir` (mit Fallback auf `REPO_ROOT / "models"`).
+- **Betroffene Dateien:** `app/workers/sam_worker.py`, `app/workers/inpaint_worker.py`
+- **Verifikation:** CLI-Testlauf beider Worker mit `--help` und lokalem Modellpfad.
+
+### 3.2 LaMa-Inpainting: ONNX-Support & OpenCV-Fallback (Offline / Museum)
+- **Problem:** `AGENTS.md` bevorzugt `safetensors`/ONNX statt Pickle-Dateien für LaMa und nennt `LaMa`/`OpenCV` für `museum`. Aktuell unterstützt `inpaint_worker.py` ausschließlich TorchScript (`big-lama.pt`) und bricht ohne Modell mit Exit-Code 2 ab.
+- **Maßnahme:** Optionales `--backend auto|lama_onnx|lama_ts|opencv` in `inpaint_worker.py` (analog zu `depth_worker.py`): ONNX-Session bevorzugt, TorchScript als Bestandspfad, `cv2.inpaint` (Telea/NS) als leichter Offline-Fallback.
+- **Betroffene Dateien:** `app/workers/inpaint_worker.py`
+- **Verifikation:** `.venv/bin/python -m app.workers.inpaint_worker ... --backend opencv` + Bestandstest mit `big-lama.pt`.
+
+### 3.3 `workstation`-Profil: `warm_worker` & Dual-GPU (`cuda:0` / `cuda:1`)
+- **Problem:** `config/profiles.yaml` definiert `execution_mode: warm_worker`, `keep_models_warm: true` und `batch_device: "cuda:1"` für die Z8 G4, im Backend laufen jedoch alle Jobs als kalter Subprozess auf `cuda:0`.
+- **Maßnahme:**
+  1. Langlebige Worker-Prozesse (stdin/stdout-JSON-Lines oder lokaler IPC-Channel) für `execution_mode == "warm_worker"`, während `museum` strikt bei `subprocess` bleibt.
+  2. Optionales Routing schwerer/Batch-Jobs (z. B. High-Res `stage`-Inpaint, später optional `FLUX.1 Fill` via `requirements-flux.txt`) auf `PROFILE.batch_device` (`cuda:1`).
+- **Betroffene Dateien:** Neues Modul `app/worker_pool.py` + Integration in `app/main.py`
+- **Verifikation:** Messung der Ladezeit beim 2. Aufruf auf `workstation` vs. vollständige VRAM-Freigabe auf `DOCU_PROFILE=museum`.
+
+---
+
+## Phase 4: Tests, Modularisierung & Projekt-Hygiene (Priorität: Mittel–Niedrig)
+
+### 4.1 Automatisierte Test-Suite (`tests/`) aufbauen
+- **Problem:** Keine automatisierten Tests vorhanden – Regressionen in Validierung, Path-Traversal-Schutz, Loop-Mathematik oder Profilauflösung werden nur manuell bemerkt.
+- **Maßnahme:** Schlanke `pytest`-Suite (läuft offline, ohne GPU/Modelle mit `dummy`-Backend und `TestClient`):
+  - `tests/test_hardware.py` (Profile `museum`/`workstation`/`cpu_fallback`, `sm_75` vs. `sm_89`, Encoder-Fallback)
+  - `tests/test_render_export.py` (`compute_loop_frame_count`, `encode_frame_dir`-Fallback)
+  - `tests/test_api.py` (Upload, Path-Traversal-Abwehr, `PUT` mit `null`-Assets, Vektor-Masken v1/v2, Export-Flow)
+- **Betroffene Dateien:** `tests/` (neu)
+- **Verifikation:** `.venv/bin/pytest -q`
+
+### 4.2 `app/main.py` und `web/app.js` schrittweise entkoppeln
+- **Problem:** `app/main.py` (1.631 Zeilen) und `web/app.js` (3.281 Zeilen) bündeln viele Verantwortlichkeiten in Einzeldateien, was gezielte Edits erschwert.
+- **Maßnahme (inkrementell, nach Bedarf):**
+  - Backend: FastAPI-Router aufteilen (`app/routers/projects.py`, `app/routers/masks.py`, `app/routers/export.py`, `app/storage.py`).
+  - Frontend (nach Vorbild von `web/vector-paths.js`): ES-Module ohne Build-Step auslagern (`web/api.js`, `web/stage.js`, `web/export.js`, `web/selection.js`).
+- **Verifikation:** Smoke-Test aller API-Routen und Stage-Vorschau im Browser.
+
+### 4.3 Kleinere Hygiene- & Konfigurations-Punkte
+- Untracked Dummy-Datei `Leeres Dokument.txt` entfernen und `struktur.md` + `roadmap.md` einchecken.
+- Port in `app/main.py` (`__main__`: `8092`) an `start.sh` (`8091`) angleichen.
+- Falls Mehrsprachigkeit geplant ist (Verweis auf `locales/` in `AGENTS.md`): UI-Strings zentral auslagern; andernfalls Hinweis in `AGENTS.md` präzisieren.
