@@ -285,7 +285,7 @@ export function createVectorPathsController(deps = {}) {
         : [];
       paths.push({
         id,
-        name: (typeof rp.name === 'string' && rp.name) ? rp.name : 'Pfad ' + paths.length + 1,
+        name: (typeof rp.name === 'string' && rp.name) ? rp.name : 'Pfad ' + (paths.length + 1),
         mode,
         roundness: (typeof rp.roundness === 'number' && rp.roundness >= 0)
           ? rp.roundness
@@ -354,18 +354,21 @@ export function createVectorPathsController(deps = {}) {
       const l1 = Math.hypot(v1x, v1y);
       const l2 = Math.hypot(v2x, v2y);
       // Fillet-Radius gedeckelt durch halbe Kantenlängen (wie im Backend).
-      const d = Math.min(radCanvas, 0.48 * l1, 0.48 * l2);
-      A[i] = l1 > 1e-6
+      // Spitze Punkte (sharp=true) bleiben exakt eckig (d = 0).
+      const d = (cur.sharp || radCanvas <= 0) ? 0 : Math.min(radCanvas, 0.48 * l1, 0.48 * l2);
+      A[i] = (d > 0 && l1 > 1e-6)
         ? { x: cur.x + (v1x / l1) * d, y: cur.y + (v1y / l1) * d }
         : { x: cur.x, y: cur.y };
-      B[i] = l2 > 1e-6
+      B[i] = (d > 0 && l2 > 1e-6)
         ? { x: cur.x + (v2x / l2) * d, y: cur.y + (v2y / l2) * d }
         : { x: cur.x, y: cur.y };
     }
     ctx.beginPath();
     ctx.moveTo(A[0].x, A[0].y);
     for (let i = 0; i < n; i++) {
-      ctx.quadraticCurveTo(P[i].x, P[i].y, B[i].x, B[i].y);
+      if (!P[i].sharp && radCanvas > 0) {
+        ctx.quadraticCurveTo(P[i].x, P[i].y, B[i].x, B[i].y);
+      }
       const nextA = A[(i + 1) % n];
       ctx.lineTo(nextA.x, nextA.y);
     }
@@ -373,7 +376,11 @@ export function createVectorPathsController(deps = {}) {
   }
 
   function toCanvasPx(pts, dr) {
-    return pts.map((p) => ({ x: dr.dx + p.x * dr.dw, y: dr.dy + p.y * dr.dh }));
+    return pts.map((p) => ({
+      x: dr.dx + p.x * dr.dw,
+      y: dr.dy + p.y * dr.dh,
+      sharp: !!p.sharp,
+    }));
   }
 
   // Dünne, halbtransparente Kontur für andere (deaktivierte/aktive) Pfade.
@@ -629,7 +636,7 @@ export function createVectorPathsController(deps = {}) {
     const isActive = path.id === activeId;
 
     const row = document.createElement('div');
-    row.className = 'vector-path-row' + (isActive ? ' is-active' : '');
+    row.className = 'vector-path-item' + (isActive ? ' is-active' : '');
 
     const cb = document.createElement('input');
     cb.type = 'checkbox';
@@ -646,7 +653,7 @@ export function createVectorPathsController(deps = {}) {
     nameBtn.addEventListener('click', () => setActivePath(path.id));
 
     const badge = document.createElement('span');
-    badge.className = 'mode-badge mode-' + path.mode;
+    badge.className = 'vector-path-badge is-' + path.mode;
     badge.textContent = meta.symbol;
     badge.title = meta.title;
 

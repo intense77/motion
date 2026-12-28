@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 # Erlaubte Encoder-Ziele (siehe app.hardware.INTERESTING_ENCODERS)
-_NVENC_ENCODERS = ("h264_nvenc", "hevc_nvenc")
+_NVENC_ENCODERS = ("h264_nvenc", "hevc_nvenc", "av1_nvenc")
 
 
 def _default_encoder() -> str:
@@ -92,7 +92,7 @@ class FrameVideoExporter:
             ]
         raise ValueError(
             f"Nicht unterstützter Encoder '{encoder}'. "
-            f"Erlaubt: h264_nvenc, hevc_nvenc, libx264, prores_ks."
+            f"Erlaubt: h264_nvenc, hevc_nvenc, av1_nvenc, libx264, prores_ks."
         )
 
     def _output_container(self, encoder: str) -> Path:

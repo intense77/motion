@@ -784,6 +784,8 @@ async function boot() {
       };
     }
     liveCam.manualOverride = false;
+    projectDirty = true;
+    updateDirtyUi();
     syncUiFromState();
     rebuildCutoutMeshes();
   }
@@ -973,6 +975,8 @@ async function boot() {
       // Rechteck im Bild halten
       state.cutout.x = Math.min(state.cutout.x, 1.0 - state.cutout.w);
       state.cutout.y = Math.min(state.cutout.y, 1.0 - state.cutout.h);
+      projectDirty = true;
+      updateDirtyUi();
       syncUiFromState();
       rebuildCutoutMeshes();
     });
@@ -983,16 +987,24 @@ async function boot() {
   bindCutoutSlider('cut-h', 'h');
   el('cut-lift').addEventListener('input', () => {
     state.cutout.lift = parseFloat(el('cut-lift').value);
+    projectDirty = true;
+    updateDirtyUi();
     syncUiFromState();
   });
   el('cutout-enabled').addEventListener('change', () => {
     state.cutout.enabled = el('cutout-enabled').checked;
+    projectDirty = true;
+    updateDirtyUi();
   });
   el('highlight-enabled').addEventListener('change', () => {
     state.effects.highlightEnabled = el('highlight-enabled').checked;
+    projectDirty = true;
+    updateDirtyUi();
   });
   el('highlight-always').addEventListener('change', () => {
     state.effects.highlightAlways = el('highlight-always').checked;
+    projectDirty = true;
+    updateDirtyUi();
   });
 
   function bindEffectSlider(id, key) {
@@ -1020,10 +1032,14 @@ async function boot() {
   bindEffectSlider('vignette-amount', 'vignetteAmount');
   el('handheld').addEventListener('change', () => {
     state.effects.handheld = el('handheld').checked;
+    projectDirty = true;
+    updateDirtyUi();
   });
 
   el('duration').addEventListener('change', () => {
     state.duration = Math.max(1.0, parseFloat(el('duration').value) || 6.0);
+    projectDirty = true;
+    updateDirtyUi();
   });
   el('loop').addEventListener('change', () => {
     state.loop = el('loop').checked;
@@ -1096,13 +1112,17 @@ async function boot() {
       resolution: projectMeta.resolution,
       assets: {
         original: state.assets.original,
+        work: state.assets.work || null,
         stage: state.assets.stage || 'stage.png',
         depth: state.assets.depth || 'depth_16bit.png',
+        mask: state.assets.mask || null,
+        bg_clean: state.assets.bg_clean || null,
       },
       cutout: state.cutout,
       effects: state.effects,
       keyframes: state.keyframes,
     };
+    if (state.vector_mask) projectJson.vector_mask = state.vector_mask;
     const blob = new Blob([JSON.stringify(projectJson, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -1227,6 +1247,8 @@ async function boot() {
     if (!coords) return;
     if (cutoutDrag.mode === 'resize') applyCornerDrag(cutoutDrag.corner, coords[0], coords[1]);
     else applyMoveDrag(coords[0], coords[1]);
+    projectDirty = true;
+    updateDirtyUi();
     rebuildCutoutMeshes();
     syncUiFromState();
     updateCutoutOverlay();
@@ -2447,8 +2469,8 @@ async function boot() {
       if (project.effects) Object.assign(state.effects, project.effects);
       state.effects.highlightAlways = state.effects.highlightAlways ?? false;
       state.effects.layerSplitEnabled = state.effects.layerSplitEnabled ?? true;
-      state.effects.fgLift = state.effects.fgLift ?? 0.03;
-      state.effects.bgFillDepth = state.effects.bgFillDepth ?? 0.15;
+      state.effects.fgLift = state.effects.fgLift ?? 0.02;
+      state.effects.bgFillDepth = state.effects.bgFillDepth ?? 0.12;
       if (project.keyframes) state.keyframes = project.keyframes;
       const assets = project.assets || {};
       state.assets = {
@@ -2663,10 +2685,12 @@ async function boot() {
       const enc = hw.selected_encoder || '?';
       setBackendStatus(`Backend online · Profil: ${profile} · ${mode} · Encoder: ${enc}`);
       setBackendControlsEnabled(true);
+      applyExportEncoderOptions(hw);
       await refreshProjectList();
     } catch (err) {
       setBackendStatus('Offline-Modus (nur Browser) – kein Backend erreichbar.', true);
       setBackendControlsEnabled(false);
+      applyExportEncoderOptions(null);
     }
   }
 
@@ -2956,28 +2980,26 @@ async function boot() {
     summary.textContent = txt;
   }
 
-  // Encoder-Liste vom Backend holen; ohne Backend (Offline) bleiben Export-Kontrollen deaktiviert
-  async function setupExportEncoderOptions() {
+  // Encoder-Liste aus initBackend() übernehmen; ohne Backend bleiben Export-Kontrollen deaktiviert
+  function applyExportEncoderOptions(hw) {
     const sel = el('export-encoder');
     const btn = el('btn-export-video');
-    try {
-      const hw = await apiJson('/api/hardware');
-      const encoders = Array.isArray(hw.available_encoders) ? hw.available_encoders : [];
-      sel.innerHTML = '';
-      for (const enc of encoders) {
-        const opt = document.createElement('option');
-        opt.value = enc;
-        opt.textContent = enc;
-        if (hw.selected_encoder && enc === hw.selected_encoder) opt.selected = true;
-        sel.appendChild(opt);
-      }
-      sel.disabled = encoders.length === 0;
-      btn.disabled = false;
-    } catch (_) {
-      sel.innerHTML = '';
+    sel.innerHTML = '';
+    if (!hw) {
       sel.disabled = true;
       btn.disabled = true;
+      return;
     }
+    const encoders = Array.isArray(hw.available_encoders) ? hw.available_encoders : [];
+    for (const enc of encoders) {
+      const opt = document.createElement('option');
+      opt.value = enc;
+      opt.textContent = enc;
+      if (hw.selected_encoder && enc === hw.selected_encoder) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    sel.disabled = encoders.length === 0;
+    btn.disabled = false;
   }
 
   el('btn-cancel-export').addEventListener('click', () => {
@@ -3121,8 +3143,6 @@ async function boot() {
     node.addEventListener('change', updateExportLoopUi);
   });
   updateExportLoopUi(); // Einmaliger Aufruf beim Init
-
-  setupExportEncoderOptions();
 
   loadDemoAssets();
   syncUiFromState();

@@ -138,9 +138,10 @@ def run_inpaint_job(
         mask = cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST)
     mask_bin = (mask > 127).astype(np.uint8)
 
-    # Optionale Dilation (elliptischer Kernel) gegen Objekt-Halos.
+    # Optionale Dilation (elliptischer Kernel, Radius = dilate px -> Größe 2*dilate+1) gegen Objekt-Halos.
     if dilate > 0:
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate, dilate))
+        k = 2 * dilate + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
         mask_bin = cv2.dilate(mask_bin, kernel)
 
     inpainted_pixels = int(np.count_nonzero(mask_bin))

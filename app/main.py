@@ -194,10 +194,10 @@ def _fit_longest_edge(img: Image.Image, max_px: int) -> Image.Image:
     return img
 
 
-def _sanitize_asset_name(value: Any) -> str:
-    """Assets-Wert validieren: nur relativer Dateiname, kein Pfad/Traversal."""
+def _sanitize_asset_name(value: Any) -> str | None:
+    """Assets-Wert validieren: None oder relativer Dateiname, kein Pfad/Traversal."""
     if value is None:
-        return "null"
+        return None
     if not isinstance(value, str) or not value.strip():
         raise HTTPException(status_code=400, detail="Assets-Werte müssen Dateinamen sein.")
     name = value.strip()
@@ -210,6 +210,23 @@ def _sanitize_asset_name(value: Any) -> str:
     ):
         raise HTTPException(status_code=400, detail=f"Ungültiger Asset-Name: {name!r}")
     return name
+
+
+def _resolve_job_device(payload: dict[str, Any]) -> str:
+    """Gerät für KI-Worker aus dem Payload validieren (nur Profil-Geräte oder 'cpu')."""
+    raw = payload.get("device")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return PROFILE.interactive_device
+    if not isinstance(raw, str):
+        raise HTTPException(status_code=400, detail="'device' muss eine Zeichenkette sein.")
+    device = raw.strip()
+    allowed = set(PROFILE.devices) | {"cpu"}
+    if device not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Ungültiges Gerät '{device}'. Erlaubt: {', '.join(sorted(allowed))}.",
+        )
+    return device
 
 
 def _new_project_id() -> str:
@@ -376,7 +393,7 @@ def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
                 clean_list: list[str] = []
                 for item in value:
                     sanitized = _sanitize_asset_name(item)
-                    if not _MASK_CANDIDATE_RE.match(sanitized):
+                    if sanitized is None or not _MASK_CANDIDATE_RE.match(sanitized):
                         raise HTTPException(
                             status_code=400,
                             detail=f"Ungültiger Kandidaten-Dateiname: {item!r}",
@@ -442,7 +459,7 @@ async def project_depth(
     backend = str(payload.get("backend") or backend or "auto").lower().strip()
     if backend not in ("auto", "dummy", "da3"):
         raise HTTPException(status_code=400, detail="backend muss auto, dummy oder da3 sein.")
-    device = str(payload.get("device") or PROFILE.interactive_device)
+    device = _resolve_job_device(payload)
 
     output_path = project_dir / "depth_16bit.png"
     cmd = [
@@ -531,7 +548,7 @@ async def project_segment(
         feather = int(payload.get("feather", 0))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="feather muss eine Ganzzahl sein.") from exc
-    device = str(payload.get("device") or PROFILE.interactive_device)
+    device = _resolve_job_device(payload)
 
     output_path = project_dir / "mask.png"
     cmd = [
@@ -1173,7 +1190,7 @@ async def project_inpaint(
     dilate = _int_field("dilate", 10)
     feather = _int_field("feather", 4)
     max_side = _int_field("max_side", PROFILE.max_work_px)
-    device = str(payload.get("device") or PROFILE.interactive_device)
+    device = _resolve_job_device(payload)
 
     output_path = project_dir / "bg_clean.png"
     cmd = [
