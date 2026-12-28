@@ -801,16 +801,63 @@ async function boot() {
 
   // Sidebar in 4 Schritt-Tabs unterteilen (reine UI-Umschaltung)
   const tabBtns = Array.from(document.querySelectorAll('.tab-btn'));
+  const sidebarEl = document.querySelector('aside');
   let activeTab = 'source';
-  tabBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      activeTab = btn.dataset.tab;
-      tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('.tab-panel').forEach((p) => {
-        p.classList.toggle('hidden', p.id !== 'tab-' + btn.dataset.tab);
-      });
+  function switchTab(tabName) {
+    if (!tabName) return;
+    activeTab = tabName;
+    tabBtns.forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
+    document.querySelectorAll('.tab-panel').forEach((p) => {
+      p.classList.toggle('hidden', p.id !== 'tab-' + tabName);
     });
+    if (sidebarEl) sidebarEl.scrollTop = 0;
+    updateCutoutOverlay();
+  }
+  tabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
+  document.querySelectorAll('[data-goto-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.gotoTab));
+  });
+
+  // Kompakte Fortschritts-Checkliste in Tab 1 (zeigt auf einen Blick, was erledigt ist)
+  function updateProjectChecklist() {
+    const box = el('project-checklist');
+    if (!box) return;
+    box.textContent = '';
+    const isDoc = state.mode === 'document';
+    const hasImg = !!baseTex;
+    const pills = [
+      { text: hasImg ? '✓ Bild geladen' : '○ Bild wählen', cls: hasImg ? 'is-done' : '' },
+    ];
+    if (isDoc) {
+      pills.push({ text: '✓ Bereit für Fokus & Kamera', cls: 'is-done' });
+    } else {
+      const hasDepth = activeProjectId ? !!(state.assets && state.assets.depth) : !!depthTex;
+      const hasMask = !!(state.assets && state.assets.mask) || !!maskTex;
+      const hasBg = !!bgCleanTex && !bgDirty;
+      pills.push({
+        text: hasDepth ? '✓ Tiefe' : '○ Tiefe berechnen',
+        cls: hasDepth ? 'is-done' : '',
+      });
+      pills.push({
+        text: hasMask ? '✓ Motiv freigestellt' : '○ Motiv (optional)',
+        cls: hasMask ? 'is-done' : '',
+      });
+      if (hasMask) {
+        pills.push({
+          text: bgDirty ? '⚠ Hintergrund neu füllen' : (hasBg ? '✓ Hintergrund' : '○ Hintergrund füllen'),
+          cls: bgDirty ? 'is-warn' : (hasBg ? 'is-done' : ''),
+        });
+      }
+    }
+    for (const item of pills) {
+      const span = document.createElement('span');
+      span.className = 'check-pill' + (item.cls ? ' ' + item.cls : '');
+      span.textContent = item.text;
+      box.appendChild(span);
+    }
+  }
 
   // Prozent-Anzeige für Slider (nur UI, ändert keine State-Werte)
   function pctOf(input) {
@@ -893,26 +940,36 @@ async function boot() {
     el('duration').value = state.duration;
     el('loop').checked = state.loop;
 
-    // Rohe Werte + Prozent-Anzeige (nur UI)
-    el('val-cx').textContent = state.cutout.x.toFixed(2) + ' · ' + pctOf(el('cut-x'));
-    el('val-cy').textContent = state.cutout.y.toFixed(2) + ' · ' + pctOf(el('cut-y'));
-    el('val-cw').textContent = state.cutout.w.toFixed(2) + ' · ' + pctOf(el('cut-w'));
-    el('val-ch').textContent = state.cutout.h.toFixed(2) + ' · ' + pctOf(el('cut-h'));
-    el('val-lift').textContent = state.cutout.lift.toFixed(3) + ' · ' + pctOf(el('cut-lift'));
-    el('val-px').textContent = state.effects.parallaxStrength.toFixed(3) + ' · ' + pctOf(el('parallax-strength'));
-    el('val-eg').textContent = state.effects.edgeGuard.toFixed(3) + ' · ' + pctOf(el('edge-guard'));
-    el('val-dc').textContent = state.effects.depthCurve.toFixed(2) + ' · ' + pctOf(el('depth-curve'));
-    el('val-fglift').textContent = state.effects.fgLift.toFixed(3) + ' · ' + pctOf(el('fg-lift'));
-    el('val-bgfill').textContent = state.effects.bgFillDepth.toFixed(2) + ' · ' + pctOf(el('bg-fill-depth'));
-    el('val-dof').textContent = state.effects.dofAmount.toFixed(3) + ' · ' + pctOf(el('dof-amount'));
-    el('val-dim').textContent = state.effects.dimStrength.toFixed(2) + ' · ' + pctOf(el('dim-strength'));
-    el('val-grain').textContent = state.effects.grainAmount.toFixed(3) + ' · ' + pctOf(el('grain-amount'));
-    el('val-vig').textContent = state.effects.vignetteAmount.toFixed(2) + ' · ' + pctOf(el('vignette-amount'));
+    // Verständliche Prozentwerte statt roher Shader-Floats
+    el('val-cx').textContent = Math.round(state.cutout.x * 100) + ' %';
+    el('val-cy').textContent = Math.round(state.cutout.y * 100) + ' %';
+    el('val-cw').textContent = Math.round(state.cutout.w * 100) + ' %';
+    el('val-ch').textContent = Math.round(state.cutout.h * 100) + ' %';
+    el('val-lift').textContent = pctOf(el('cut-lift'));
+    el('val-px').textContent = pctOf(el('parallax-strength'));
+    el('val-eg').textContent = pctOf(el('edge-guard'));
+    el('val-dc').textContent = pctOf(el('depth-curve'));
+    el('val-fglift').textContent = pctOf(el('fg-lift'));
+    el('val-bgfill').textContent = pctOf(el('bg-fill-depth'));
+    el('val-dof').textContent = pctOf(el('dof-amount'));
+    el('val-dim').textContent = pctOf(el('dim-strength'));
+    el('val-grain').textContent = pctOf(el('grain-amount'));
+    el('val-vig').textContent = pctOf(el('vignette-amount'));
 
-    // Tiefen-Backend im Dokumenten-Modus optisch in den Hintergrund stellen
+    // Kontext-Sichtbarkeit: im Dokumenten-Modus sind Tiefe & Motiv-Freistellung nicht nötig
     const depthFs = el('depth-fieldset');
-    if (depthFs) depthFs.classList.toggle('dimmed', isDoc);
+    const segFs = el('segment-fieldset');
+    if (depthFs) depthFs.classList.toggle('hidden', isDoc);
+    if (segFs) segFs.classList.toggle('hidden', isDoc);
+    if (isDoc && selectMode) setSelectMode(false);
+    const modeHelp = el('mode-help');
+    if (modeHelp) {
+      modeHelp.textContent = isDoc
+        ? 'Für Dokumente brauchst du keine KI-Vorbereitung – geh direkt zu Schritt 2.'
+        : 'Für Fotos mit 3D-Tiefe: zuerst Tiefe berechnen, optional Motiv freistellen und Hintergrund auffüllen.';
+    }
 
+    updateProjectChecklist();
     updateModeLine();
     camStatusFromProgress();
   }
@@ -1045,12 +1102,14 @@ async function boot() {
     state.loop = el('loop').checked;
   });
 
-  playBtn.addEventListener('click', () => {
+  function togglePlayback() {
+    if (isExporting || selectMode) return;
     state.playing = !state.playing;
     if (state.playing) liveCam.manualOverride = false;
     playBtn.textContent = state.playing ? 'Pause' : 'Play';
     updateCutoutOverlay(); // Overlay nur im Ruhezustand zeigen (während Play verdeckt)
-  });
+  }
+  playBtn.addEventListener('click', togglePlayback);
 
   scrub.addEventListener('input', () => {
     state.progress = parseFloat(scrub.value);
@@ -1067,7 +1126,7 @@ async function boot() {
     projectDirty = true;
     updateDirtyUi();
     flashButtonSuccess(el('btn-set-start'), '✓ Übernommen', 1500);
-    showToast('Start-Keyframe übernommen.', 'ok', 1500);
+    showToast('Start-Ansicht übernommen.', 'ok', 1500);
   });
   el('btn-set-end').addEventListener('click', () => {
     state.keyframes.end = {
@@ -1078,7 +1137,7 @@ async function boot() {
     projectDirty = true;
     updateDirtyUi();
     flashButtonSuccess(el('btn-set-end'), '✓ Übernommen', 1500);
-    showToast('End-Keyframe übernommen.', 'ok', 1500);
+    showToast('End-Ansicht übernommen.', 'ok', 1500);
   });
 
   // Ansicht auf einen Fahrplan-Punkt setzen (ohne den State zu ändern)
@@ -1102,6 +1161,40 @@ async function boot() {
     flashButtonSuccess(el('btn-reset-view'), '✓ Zurückgesetzt', 1500);
     showToast('Ansicht zurückgesetzt.', 'ok', 1500);
   });
+  {
+    const swapBtn = el('btn-swap-keyframes');
+    if (swapBtn) {
+      swapBtn.addEventListener('click', () => {
+        const tmp = state.keyframes.start;
+        state.keyframes.start = state.keyframes.end;
+        state.keyframes.end = tmp;
+        liveCam.manualOverride = false;
+        projectDirty = true;
+        updateDirtyUi();
+        camStatusFromProgress();
+        flashButtonSuccess(swapBtn, '✓ Getauscht', 1500);
+        showToast('Start- und End-Ansicht wurden getauscht.', 'ok', 1800);
+      });
+    }
+    const nudgeZoom = (delta) => {
+      if (isExporting || selectMode) return;
+      liveCam.manualOverride = true;
+      state.playing = false;
+      playBtn.textContent = 'Play';
+      liveCam.pos.z = Math.min(4.2, Math.max(0.6, liveCam.pos.z + delta));
+      setCamStatus('Manuell verschoben – noch nicht gespeichert');
+    };
+    const zoomInBtn = el('btn-cam-zoom-in');
+    const zoomOutBtn = el('btn-cam-zoom-out');
+    const fitBtn = el('btn-cam-fit');
+    if (zoomInBtn) zoomInBtn.addEventListener('click', () => nudgeZoom(-0.18));
+    if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => nudgeZoom(0.18));
+    if (fitBtn) fitBtn.addEventListener('click', () => {
+      liveCam.manualOverride = false;
+      camStatusFromProgress();
+      showToast('Ansicht zurückgesetzt.', 'ok', 1200);
+    });
+  }
 
   el('btn-export-json').addEventListener('click', () => {
     const projectJson = {
@@ -1425,7 +1518,7 @@ async function boot() {
     const toggleBtn = el('btn-toggle-select');
     if (toggleBtn) {
       toggleBtn.disabled = !canInteract;
-      toggleBtn.textContent = selectMode ? 'Auswahl-Modus schließen' : 'Auswahl-Modus öffnen';
+      toggleBtn.textContent = selectMode ? 'Auswahl-Modus schließen' : '1. Auswahl-Modus öffnen';
       toggleBtn.classList.toggle('is-active', selectMode);
     }
     for (const btn of selToolBtns) {
@@ -1461,6 +1554,7 @@ async function boot() {
       }
     }
     updateVectorControls(canInteract);
+    updateProjectChecklist();
   }
 
   // ---------- Vektorpfad-Tool: UI-Sync ----------
@@ -2002,6 +2096,10 @@ async function boot() {
       if (playBtn) playBtn.textContent = 'Play';
     }
     if (selectOverlayEl) selectOverlayEl.classList.toggle('hidden', !selectMode);
+    const floatBar = el('select-floating-bar');
+    if (floatBar) floatBar.classList.toggle('hidden', !selectMode);
+    const camBar = el('stage-cam-bar');
+    if (camBar) camBar.classList.toggle('hidden', selectMode || isExporting);
     updateSegmentControls();
     if (selectMode) {
       drawSelectOverlay();
@@ -2015,6 +2113,10 @@ async function boot() {
       selectOverlayEl.classList.add('hidden');
       selectOverlayEl.style.cursor = '';
     }
+    const floatBar = el('select-floating-bar');
+    if (floatBar) floatBar.classList.add('hidden');
+    const camBar = el('stage-cam-bar');
+    if (camBar) camBar.classList.toggle('hidden', isExporting);
     selState.points = [];
     selState.box = null;
     selState.dragStart = null;
@@ -2216,7 +2318,7 @@ async function boot() {
       showToast('Hintergrund wurde gefüllt.', 'ok');
       flashButtonSuccess(el('btn-run-inpaint'), '✓ Hintergrund gefüllt');
       if (state.mode === 'document') {
-        if (confirm('Hintergrund ist bereit. Jetzt auf „Foto 2.5D-Parallax“ umschalten, damit der 3D-Effekt sichtbar wird?')) {
+        if (confirm('Hintergrund ist bereit. Jetzt auf „Foto mit 3D-Tiefe“ umschalten, damit der 3D-Effekt sichtbar wird?')) {
           state.mode = 'photo_parallax';
           projectDirty = true;
           updateDirtyUi();
@@ -2281,6 +2383,12 @@ async function boot() {
   function setBackendStatus(msg, isError) {
     backendStatusEl.textContent = msg;
     backendStatusEl.classList.toggle('error', !!isError);
+    backendStatusEl.classList.toggle('ok', !isError);
+  }
+
+  function setSystemInfo(msg) {
+    const infoEl = el('system-info');
+    if (infoEl) infoEl.textContent = msg;
   }
 
   function setActionStatus(msg, levelOrError) {
@@ -2368,12 +2476,18 @@ async function boot() {
 
   function updateDirtyUi() {
     const dirty = projectDirty && !!activeProjectId;
+    const bar = el('dirty-bar');
+    if (bar) {
+      bar.classList.toggle('hidden', !dirty);
+      bar.style.display = dirty ? '' : 'none';
+    }
     const badge = el('dirty-badge');
     if (badge) {
       badge.classList.toggle('hidden', !dirty);
-      // Zusätzlich absichern, falls keine .hidden-CSS-Regel existiert
       badge.style.display = dirty ? '' : 'none';
     }
+    const quickSaveBtn = el('btn-save-quick');
+    if (quickSaveBtn) quickSaveBtn.disabled = !dirty || !backendOnline;
     const saveBtn = el('btn-save-project');
     if (saveBtn) saveBtn.classList.toggle('is-warning', dirty && !saveBtn.disabled);
   }
@@ -2384,7 +2498,25 @@ async function boot() {
       if (c) c.disabled = !enabled;
     }
     projectSelectEl.disabled = !enabled;
+    const dz = el('upload-dropzone');
+    if (dz) dz.classList.toggle('is-disabled', !enabled);
+    updateProjectActionButtons();
+    updateDirtyUi();
     updateSegmentControls();
+  }
+
+  function updateProjectActionButtons() {
+    const canManage = backendOnline && !!activeProjectId && !aiJobRunning && !isExporting;
+    const renBtn = el('btn-rename-project');
+    const delBtn = el('btn-delete-project');
+    if (renBtn) renBtn.disabled = !canManage;
+    if (delBtn) delBtn.disabled = !canManage;
+    if (!canManage) {
+      const renRow = el('rename-project-row');
+      const delRow = el('delete-project-row');
+      if (renRow) renRow.classList.add('hidden');
+      if (delRow) delRow.classList.add('hidden');
+    }
   }
 
   async function apiJson(url, opts) {
@@ -2431,7 +2563,7 @@ async function boot() {
         opt.value = '';
         opt.textContent = 'Keine Projekte vorhanden';
         projectSelectEl.appendChild(opt);
-        setBackendStatus('Backend online · noch keine Projekte');
+        setBackendStatus('● Bereit · noch kein Projekt');
         return;
       }
       for (const p of projects) {
@@ -2440,12 +2572,13 @@ async function boot() {
         // Vorhandene Felder laut bestehendem Code: p.id, p.mode, p.duration.
         // p.name defensiv bevorzugen, ID bleibt Fallback und steht im Tooltip.
         const label = p.name || p.id;
+        const modeLabel = p.mode === 'photo_parallax' ? 'Foto-3D' : (p.mode === 'document' ? 'Dokument' : p.mode);
         const dur = (typeof p.duration === 'number') ? ` · ${p.duration.toFixed(1)} s` : '';
-        opt.textContent = `${label}${p.mode ? ' · ' + p.mode : ''}${dur}`;
+        opt.textContent = `${label}${modeLabel ? ' · ' + modeLabel : ''}${dur}`;
         opt.title = p.id;
         projectSelectEl.appendChild(opt);
       }
-      setBackendStatus(`Backend online · ${projects.length} Projekt(e)`);
+      setBackendStatus(`● Bereit · ${projects.length} ${projects.length === 1 ? 'Projekt' : 'Projekte'}`);
     } catch (err) {
       setActionStatus('Projektliste nicht abrufbar: ' + err.message, true);
     }
@@ -2533,6 +2666,7 @@ async function boot() {
       }
       projectDirty = false;
       updateDirtyUi();
+      updateProjectActionButtons();
       resetSelectionState();
       loadVectorMaskFromProject(project);
       if (newMaskTex && newMaskTex.image) {
@@ -2548,11 +2682,22 @@ async function boot() {
     }
   }
 
-  async function createProjectFromFile() {
+  async function createProjectFromFile(fileOverride) {
     const fileInput = el('backend-upload');
-    const file = fileInput.files && fileInput.files[0];
+    const file = (fileOverride instanceof File)
+      ? fileOverride
+      : (fileInput.files && fileInput.files[0]);
     if (!file) {
-      setActionStatus('Bitte zuerst ein Bild im Upload-Feld auswählen.', true);
+      setActionStatus('Bitte zuerst ein Bild auswählen oder hierher ziehen.', true);
+      return;
+    }
+    if (!backendOnline) {
+      activeProjectId = null;
+      activeSourceLabel = file.name || 'Lokale Datei';
+      clearServerLayerAssets();
+      updateModeLine();
+      loadImageFile(file, 'base');
+      showToast(`Lokales Bild „${activeSourceLabel}“ geladen.`, 'ok');
       return;
     }
     const fd = new FormData();
@@ -2625,6 +2770,7 @@ async function boot() {
       const used = (result && result.backend_used) ? result.backend_used : backend;
       const device = (result && result.device) ? ` auf ${result.device}` : '';
       console.debug(`[depth] Backend: ${used}${device}`);
+      updateProjectChecklist();
       setActionStatus(`Tiefe wurde berechnet (${timeStampHHMM()}).`, 'ok');
       showToast('Tiefenkarte wurde berechnet.', 'ok');
       flashButtonSuccess(btn, '✓ Tiefe berechnet');
@@ -2636,7 +2782,7 @@ async function boot() {
     }
   }
 
-  async function saveProjectToServer() {
+  async function saveProjectToServer(triggerBtn) {
     if (!activeProjectId) {
       setActionStatus('Kein Projekt aktiv – Speichern nicht möglich.', true);
       return;
@@ -2656,7 +2802,7 @@ async function boot() {
       effects: state.effects,
       keyframes: state.keyframes,
     };
-    const saveBtn = el('btn-save-project');
+    const saveBtn = triggerBtn || el('btn-save-project');
     try {
       setActionStatus('Projekt wird gespeichert …', 'busy');
       await withBusyButton(saveBtn, 'Speichere …', () =>
@@ -2667,8 +2813,8 @@ async function boot() {
         })
       );
       setActionStatus(`Projekt gespeichert (${timeStampHHMM()}).`, 'ok');
-      showToast('Projekt auf Server gespeichert.', 'ok');
-      flashButtonSuccess(saveBtn, '✓ Gespeichert');
+      showToast('Projekt gespeichert.', 'ok');
+      flashButtonSuccess(el('btn-save-project'), '✓ Gespeichert');
       projectDirty = false;
       updateDirtyUi();
     } catch (err) {
@@ -2683,14 +2829,207 @@ async function boot() {
       const profile = hw.profile_name || '?';
       const mode = hw.execution_mode || '?';
       const enc = hw.selected_encoder || '?';
-      setBackendStatus(`Backend online · Profil: ${profile} · ${mode} · Encoder: ${enc}`);
+      setBackendStatus('● Bereit');
+      setSystemInfo(`Profil: ${profile} · Modus: ${mode} · Encoder: ${enc}`);
       setBackendControlsEnabled(true);
       applyExportEncoderOptions(hw);
       await refreshProjectList();
+      await refreshExportsList();
     } catch (err) {
-      setBackendStatus('Offline-Modus (nur Browser) – kein Backend erreichbar.', true);
+      setBackendStatus('● Nur Vorschau (kein Server erreichbar)', true);
+      setSystemInfo('Offline-Modus (nur Browser) – KI-Funktionen und Video-Export deaktiviert.');
       setBackendControlsEnabled(false);
       applyExportEncoderOptions(null);
+    }
+  }
+
+  // ---------- Projekt umbenennen & löschen (Inline ohne Browser-confirm/prompt) ----------
+  {
+    const renBtn = el('btn-rename-project');
+    const renRow = el('rename-project-row');
+    const renInput = el('rename-project-input');
+    const renOk = el('btn-rename-confirm');
+    const renCancel = el('btn-rename-cancel');
+    const delBtn = el('btn-delete-project');
+    const delRow = el('delete-project-row');
+    const delOk = el('btn-delete-confirm');
+    const delCancel = el('btn-delete-cancel');
+
+    if (renBtn && renRow && renInput) {
+      renBtn.addEventListener('click', () => {
+        if (!activeProjectId) return;
+        if (delRow) delRow.classList.add('hidden');
+        renRow.classList.toggle('hidden');
+        if (!renRow.classList.contains('hidden')) {
+          const curOpt = projectSelectEl.selectedOptions && projectSelectEl.selectedOptions[0];
+          const curLabel = curOpt ? curOpt.textContent.split(' · ')[0] : '';
+          renInput.value = (curLabel && curLabel !== activeProjectId) ? curLabel : '';
+          renInput.focus();
+        }
+      });
+    }
+    if (renCancel && renRow) {
+      renCancel.addEventListener('click', () => renRow.classList.add('hidden'));
+    }
+    if (renOk && renRow && renInput) {
+      const doRename = async () => {
+        if (!activeProjectId) return;
+        const newName = renInput.value.trim();
+        try {
+          await apiJson(`/api/projects/${encodeURIComponent(activeProjectId)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: newName }),
+          });
+          renRow.classList.add('hidden');
+          const pid = activeProjectId;
+          await refreshProjectList();
+          projectSelectEl.value = pid;
+          showToast(newName ? `Projekt umbenannt in „${newName}“.` : 'Projektname zurückgesetzt.', 'ok', 2200);
+        } catch (err) {
+          showToast('Umbenennen fehlgeschlagen: ' + err.message, 'error');
+        }
+      };
+      renOk.addEventListener('click', doRename);
+      renInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); doRename(); }
+        if (e.key === 'Escape') renRow.classList.add('hidden');
+      });
+    }
+
+    if (delBtn && delRow) {
+      delBtn.addEventListener('click', () => {
+        if (!activeProjectId) return;
+        if (renRow) renRow.classList.add('hidden');
+        delRow.classList.toggle('hidden');
+      });
+    }
+    if (delCancel && delRow) {
+      delCancel.addEventListener('click', () => delRow.classList.add('hidden'));
+    }
+    if (delOk && delRow) {
+      delOk.addEventListener('click', async () => {
+        if (!activeProjectId) return;
+        const pid = activeProjectId;
+        try {
+          await apiJson(`/api/projects/${encodeURIComponent(pid)}`, { method: 'DELETE' });
+          delRow.classList.add('hidden');
+          activeProjectId = null;
+          activeSourceLabel = 'Demo-Urkunde';
+          clearServerLayerAssets();
+          loadDemoAssets();
+          updateProjectActionButtons();
+          await refreshProjectList();
+          setActionStatus('Projekt gelöscht.', 'ok');
+          showToast('Projekt wurde gelöscht.', 'ok', 2200);
+        } catch (err) {
+          showToast('Löschen fehlgeschlagen: ' + err.message, 'error');
+        }
+      });
+    }
+  }
+
+  // ---------- Fertige Exports auflisten, abspielen & löschen ----------
+  function showExportPreview(url, filename) {
+    const dlLink = el('export-download');
+    const vid = el('export-video-preview');
+    if (dlLink && url) {
+      dlLink.href = url;
+      dlLink.download = filename || 'video.mp4';
+      dlLink.textContent = `Video herunterladen (${filename || 'video.mp4'})`;
+      dlLink.classList.remove('hidden');
+    }
+    if (vid && url) {
+      vid.src = url;
+      vid.classList.remove('hidden');
+    }
+  }
+
+  async function refreshExportsList() {
+    const container = el('exports-list');
+    if (!container) return;
+    if (!backendOnline) {
+      container.innerHTML = '<div class="status-line">Im Offline-Modus nicht verfügbar.</div>';
+      return;
+    }
+    try {
+      const items = await apiJson('/api/exports');
+      container.textContent = '';
+      if (!Array.isArray(items) || items.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'status-line';
+        empty.textContent = 'Noch keine Export-Videos vorhanden.';
+        container.appendChild(empty);
+        return;
+      }
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'export-item';
+
+        const meta = document.createElement('div');
+        meta.className = 'export-item-meta';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'export-item-name';
+        nameEl.textContent = item.filename;
+        nameEl.title = item.filename;
+        const sizeEl = document.createElement('span');
+        sizeEl.className = 'export-item-size';
+        const mb = typeof item.size_bytes === 'number' ? (item.size_bytes / 1048576).toFixed(1) + ' MB' : '';
+        sizeEl.textContent = mb;
+        meta.append(nameEl, sizeEl);
+
+        const playBtnItem = document.createElement('button');
+        playBtnItem.type = 'button';
+        playBtnItem.textContent = '▶';
+        playBtnItem.title = 'Im Browser abspielen';
+        playBtnItem.addEventListener('click', () => {
+          showExportPreview(item.download_url, item.filename);
+          const vid = el('export-video-preview');
+          if (vid) {
+            vid.scrollIntoView({ block: 'nearest' });
+            vid.play().catch(() => {});
+          }
+        });
+
+        const dlA = document.createElement('a');
+        dlA.className = 'export-dl-btn';
+        dlA.href = item.download_url;
+        dlA.download = item.filename;
+        dlA.textContent = '⬇';
+        dlA.title = 'Herunterladen';
+
+        const delItemBtn = document.createElement('button');
+        delItemBtn.type = 'button';
+        delItemBtn.className = 'danger-outline';
+        delItemBtn.textContent = '×';
+        delItemBtn.title = 'Video löschen';
+        delItemBtn.addEventListener('click', async () => {
+          // 2-Klick Inline-Bestätigung statt Browser-confirm()
+          if (delItemBtn.dataset.armed !== '1') {
+            delItemBtn.dataset.armed = '1';
+            delItemBtn.textContent = 'Löschen?';
+            setTimeout(() => {
+              if (delItemBtn.dataset.armed === '1') {
+                delItemBtn.dataset.armed = '';
+                delItemBtn.textContent = '×';
+              }
+            }, 3500);
+            return;
+          }
+          try {
+            await apiJson(`/api/exports/${encodeURIComponent(item.filename)}`, { method: 'DELETE' });
+            showToast(`Video „${item.filename}“ gelöscht.`, 'ok', 2000);
+            await refreshExportsList();
+          } catch (err) {
+            showToast('Löschen fehlgeschlagen: ' + err.message, 'error');
+          }
+        });
+
+        row.append(meta, playBtnItem, dlA, delItemBtn);
+        container.appendChild(row);
+      }
+    } catch (_) {
+      container.innerHTML = '<div class="status-line">Export-Liste nicht abrufbar.</div>';
     }
   }
 
@@ -2715,11 +3054,72 @@ async function boot() {
       e.returnValue = '';
     }
   });
-  el('btn-create-project').addEventListener('click', createProjectFromFile);
+  el('btn-create-project').addEventListener('click', () => createProjectFromFile());
   el('btn-run-depth').addEventListener('click', runDepthJob);
-  el('btn-save-project').addEventListener('click', saveProjectToServer);
+  el('btn-save-project').addEventListener('click', () => saveProjectToServer(el('btn-save-project')));
+  {
+    const quickSave = el('btn-save-quick');
+    if (quickSave) quickSave.addEventListener('click', () => saveProjectToServer(quickSave));
+  }
+
+  // Drag-and-Drop-Upload (Dropzone in Tab 1 + gesamte Bühne)
+  function bindImageDropTarget(targetEl) {
+    if (!targetEl) return;
+    let dragDepth = 0;
+    targetEl.addEventListener('dragenter', (e) => {
+      if (isExporting || selectMode) return;
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      e.preventDefault();
+      dragDepth += 1;
+      targetEl.classList.add('is-dragover');
+    });
+    targetEl.addEventListener('dragover', (e) => {
+      if (isExporting || selectMode) return;
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    targetEl.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) targetEl.classList.remove('is-dragover');
+    });
+    targetEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      targetEl.classList.remove('is-dragover');
+      if (isExporting || selectMode) return;
+      const files = e.dataTransfer && e.dataTransfer.files;
+      const imgFile = files && Array.from(files).find((f) => f.type.startsWith('image/'));
+      if (!imgFile) {
+        showToast('Bitte eine Bilddatei (PNG, JPG, WebP) ablegen.', 'warning');
+        return;
+      }
+      createProjectFromFile(imgFile);
+    });
+  }
+  {
+    const dz = el('upload-dropzone');
+    const fileInput = el('backend-upload');
+    if (dz && fileInput) {
+      dz.addEventListener('click', () => {
+        if (!fileInput.disabled) fileInput.click();
+      });
+      dz.addEventListener('keydown', (e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !fileInput.disabled) {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+    }
+    bindImageDropTarget(dz);
+    bindImageDropTarget(stageWrap);
+  }
 
   el('btn-toggle-select').addEventListener('click', () => setSelectMode(!selectMode));
+  {
+    const doneBtn = el('btn-select-done');
+    if (doneBtn) doneBtn.addEventListener('click', () => setSelectMode(false));
+  }
   for (const btn of selToolBtns) {
     btn.addEventListener('click', () => {
       selState.tool = btn.dataset.tool || 'box';
@@ -2895,7 +3295,16 @@ async function boot() {
       if (selectMode) drawSelectOverlay();
     });
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && selectMode) setSelectMode(false);
+      if (e.key === 'Escape' && selectMode) {
+        setSelectMode(false);
+        return;
+      }
+      if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+        e.preventDefault();
+        togglePlayback();
+      }
     });
   }
 
@@ -3104,9 +3513,8 @@ async function boot() {
       if (typeof fin.frames === 'number') msg += ` · ${formatDe(fin.frames, 0)} Frames`;
       setExportStatus(msg);
       showToast(`Video-Export fertig: ${fin.filename}`, 'ok');
-      dlLink.href = fin.download_url;
-      dlLink.download = fin.filename;
-      dlLink.classList.remove('hidden');
+      showExportPreview(fin.download_url, fin.filename);
+      refreshExportsList();
     } catch (err) {
       // Aufräumen: Server-Arbeitsverzeichnis löschen (ohne Signal, damit der Lösch-Request durchgeht)
       if (exportId) {
@@ -3134,6 +3542,21 @@ async function boot() {
       renderAtProgress(prevProgress, prevProgress * state.duration);
     }
   });
+
+  // Qualitäts-Preset (Hoch / Standard / Kompakt) synchron mit Experten-Feld (#export-quality)
+  {
+    const presetSel = el('export-quality-preset');
+    const crfInput = el('export-quality');
+    if (presetSel && crfInput) {
+      presetSel.addEventListener('change', () => {
+        crfInput.value = presetSel.value;
+      });
+      crfInput.addEventListener('input', () => {
+        const match = Array.from(presetSel.options).some((o) => o.value === crfInput.value);
+        if (match) presetSel.value = crfInput.value;
+      });
+    }
+  }
 
   // Loop-Regler aktualisieren die Vorschau (jeweils nur falls das Element existiert)
   ['export-loop-mode', 'export-loop-count', 'export-loop-hold', 'export-loop-fade', 'duration', 'export-fps'].forEach((id) => {

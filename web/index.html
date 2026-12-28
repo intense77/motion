@@ -108,6 +108,10 @@
     .tab-panel { display: flex; flex-direction: column; gap: 14px; }
     .btn-block { width: 100%; }
     .dimmed { opacity: 0.55; }
+    .checklist { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .check-pill { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); background: #14181e; white-space: nowrap; }
+    .check-pill.is-done { border-color: var(--success); color: var(--success); background: rgba(111, 207, 139, 0.10); }
+    .check-pill.is-warn { border-color: var(--warn); color: var(--warn); background: rgba(240, 180, 41, 0.12); }
     details { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
     details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 4px; }
     details[open] { display: flex; flex-direction: column; gap: 8px; }
@@ -138,6 +142,79 @@
       border-color: var(--accent);
       font-weight: 600;
     }
+    button.danger-outline {
+      border-color: var(--danger);
+      color: var(--danger);
+      background: transparent;
+    }
+    button.danger-outline:hover { background: rgba(224, 108, 117, 0.12); }
+    a.btn-link {
+      display: block;
+      text-align: center;
+      text-decoration: none;
+      background: var(--accent);
+      color: #14120e;
+      border: 1px solid var(--accent);
+      border-radius: 4px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .inline-confirm {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #14181e;
+      font-size: 12px;
+    }
+    .inline-confirm input { flex: 1 1 120px; min-width: 0; }
+    .export-video {
+      width: 100%;
+      max-height: 200px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #000;
+    }
+    .exports-list { display: flex; flex-direction: column; gap: 6px; }
+    .export-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #14181e;
+      font-size: 12px;
+    }
+    .export-item-meta {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .export-item-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text);
+    }
+    .export-item-size { font-size: 11px; color: var(--muted); }
+    .export-item button, .export-item a.export-dl-btn {
+      padding: 3px 7px;
+      font-size: 12px;
+      text-decoration: none;
+      background: #252b34;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .export-item a.export-dl-btn:hover { border-color: var(--accent); }
     .btn-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -179,6 +256,34 @@
       z-index: 20;
     }
     #select-overlay.hidden { display: none; }
+    .stage-floating-bar {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 25;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(18, 20, 23, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    }
+    .stage-cam-bar {
+      position: absolute;
+      right: 12px;
+      bottom: 10px;
+      z-index: 5;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(18, 20, 23, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px;
+    }
+    .stage-cam-bar button { padding: 4px 9px; font-size: 13px; min-width: 30px; }
     .tool-row { display: flex; gap: 4px; flex-wrap: wrap; }
     .tool-row button { flex: 1 1 auto; padding: 5px 6px; white-space: nowrap; }
     .cand-row { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -314,6 +419,7 @@
     #scrub { flex: 1; }
     .mono { font-variant-numeric: tabular-nums; color: var(--text); font-size: 12px; }
     .status-line { font-size: 12px; color: var(--muted); line-height: 1.45; word-break: break-word; }
+    .status-line.ok { color: var(--success); }
     .status-line.error { color: var(--danger); }
     .status-line.warning { color: var(--accent); }
     #action-status {
@@ -335,8 +441,18 @@
       color: var(--success);
       font-weight: 600;
     }
+    .dirty-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      background: rgba(240, 180, 41, 0.12);
+      border: 1px solid var(--warn);
+    }
+    .dirty-bar button { padding: 3px 10px; font-size: 12px; }
     .dirty-badge {
-      align-self: flex-start;
       font-size: 12px;
       font-weight: 600;
       color: #1a1408;
@@ -344,6 +460,40 @@
       border-radius: 999px;
       padding: 2px 10px;
       white-space: nowrap;
+    }
+    .dropzone {
+      border: 1.5px dashed var(--border);
+      border-radius: 6px;
+      padding: 12px 10px;
+      text-align: center;
+      color: var(--muted);
+      background: #14181e;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone:hover, .dropzone.is-dragover {
+      border-color: var(--accent);
+      background: rgba(217, 160, 67, 0.10);
+      color: var(--text);
+    }
+    .dropzone.is-disabled { opacity: 0.5; cursor: default; }
+    .dropzone strong { color: var(--text); display: block; font-size: 13px; margin-bottom: 2px; }
+    .dropzone small { font-size: 11.5px; color: var(--muted); }
+    #stage-wrap.is-dragover::after {
+      content: 'Bild hier ablegen, um ein neues Projekt anzulegen';
+      position: absolute;
+      inset: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px dashed var(--accent);
+      border-radius: 10px;
+      background: rgba(12, 14, 17, 0.82);
+      color: var(--accent);
+      font-size: 16px;
+      font-weight: 600;
+      pointer-events: none;
+      z-index: 35;
     }
     #toast-container {
       position: absolute;
@@ -407,8 +557,8 @@
       <div class="sidebar-sticky">
       <div class="sidebar-header">
         <h1>docu-motion</h1>
-        <p class="subtitle">Three.js-Stage · Backend optional</p>
-        <div id="backend-status" class="status-line">Backend wird geprüft …</div>
+        <p class="subtitle">Bilder &amp; Dokumente sanft in Bewegung setzen</p>
+        <div id="backend-status" class="status-line">Verbindung wird geprüft …</div>
         <div id="mode-line" class="status-line"></div>
       </div>
 
@@ -420,12 +570,15 @@
       </nav>
 
       <div id="action-status" class="status-line"></div>
-      <span id="dirty-badge" class="dirty-badge hidden">● Ungespeichert</span>
+      <div id="dirty-bar" class="dirty-bar hidden">
+        <span id="dirty-badge" class="dirty-badge">● Ungespeichert</span>
+        <button type="button" id="btn-save-quick" class="primary">Jetzt speichern</button>
+      </div>
       </div><!-- /.sidebar-sticky -->
 
       <section id="tab-source" class="tab-panel">
       <fieldset>
-        <legend>Backend &amp; Projekte</legend>
+        <legend>Projekt &amp; Bild</legend>
         <label>
           Projekt
           <span class="row">
@@ -433,8 +586,26 @@
             <button type="button" id="btn-refresh-projects" disabled>Aktualisieren</button>
           </span>
         </label>
+        <div class="btn-grid">
+          <button type="button" id="btn-rename-project" disabled>Umbenennen</button>
+          <button type="button" id="btn-delete-project" class="danger-outline" disabled>Projekt löschen</button>
+        </div>
+        <div id="rename-project-row" class="inline-confirm hidden">
+          <input id="rename-project-input" type="text" placeholder="Neuer Projektname" />
+          <button type="button" id="btn-rename-confirm" class="primary">OK</button>
+          <button type="button" id="btn-rename-cancel">Abbrechen</button>
+        </div>
+        <div id="delete-project-row" class="inline-confirm hidden">
+          <span>Projekt wirklich löschen?</span>
+          <button type="button" id="btn-delete-confirm" class="danger-outline">Ja, löschen</button>
+          <button type="button" id="btn-delete-cancel">Abbrechen</button>
+        </div>
+        <div id="upload-dropzone" class="dropzone is-disabled" role="button" tabindex="0" aria-label="Bild hierher ziehen oder klicken zum Auswählen">
+          <strong>Bild hierher ziehen</strong>
+          <small>oder klicken · PNG, JPG, WebP</small>
+        </div>
         <label>
-          Upload (legt ein neues Projekt an)
+          Oder Datei manuell wählen
           <input id="backend-upload" type="file" accept="image/*" disabled />
         </label>
         <label>
@@ -442,6 +613,19 @@
           <input id="backend-project-name" type="text" placeholder="z. B. Siegel 1848" disabled />
         </label>
         <button type="button" id="btn-create-project" class="btn-block" disabled>Projekt anlegen</button>
+        <div id="project-checklist" class="checklist" aria-label="Projekt-Fortschritt"></div>
+      </fieldset>
+
+      <fieldset id="mode-fieldset">
+        <legend>Darstellung</legend>
+        <label>
+          Was möchtest du erstellen?
+          <select id="mode">
+            <option value="document">Dokumenten-Flug (Ausschnitt hervorheben)</option>
+            <option value="photo_parallax">Foto mit 3D-Tiefe</option>
+          </select>
+        </label>
+        <p id="mode-help" class="control-help">Dokumenten-Flug: ein Bereich schwebt hervorgehoben vor dem Blatt. Foto mit 3D-Tiefe: das ganze Bild bewegt sich räumlich.</p>
       </fieldset>
 
       <fieldset id="depth-fieldset">
@@ -450,11 +634,11 @@
         <details>
           <summary>Erweiterte Einstellungen</summary>
           <label>
-            Tiefen-Backend
+            Berechnungsmethode
             <select id="depth-backend" disabled>
-              <option value="auto">Automatisch</option>
-              <option value="dummy">Testmodus (einfach)</option>
-              <option value="da3">DA3</option>
+              <option value="auto">Automatisch (empfohlen)</option>
+              <option value="dummy">Schnelltest (einfach)</option>
+              <option value="da3">KI-Modell (DA3)</option>
             </select>
           </label>
         </details>
@@ -462,76 +646,70 @@
       </fieldset>
 
       <fieldset id="segment-fieldset">
-        <legend>Motiv freistellen</legend>
-        <p class="control-help">Rahmen locker um das Motiv ziehen – möglichst bis zur Boden- oder Wasserkante.</p>
-        <button type="button" id="btn-toggle-select" class="btn-block" disabled>Auswahl-Modus öffnen</button>
-        <div class="tool-row">
-          <button type="button" data-tool="box" class="is-active" disabled>Box ziehen</button>
-          <button type="button" data-tool="pos" disabled>+ Punkt</button>
-          <button type="button" data-tool="neg" disabled>- Punkt</button>
-          <button type="button" id="btn-clear-prompts" disabled>Leeren</button>
-          <button type="button" id="tool-vector" disabled>Pfad</button>
-        </div>
-        <div class="tool-row">
-          <button type="button" id="btn-undo-point" disabled>Punkt zurück</button>
-          <button type="button" id="btn-clear-box" disabled>Rahmen löschen</button>
-        </div>
-        <button type="button" id="btn-run-segment" class="btn-block" disabled>Motiv freistellen</button>
+        <legend>Motiv freistellen (optional)</legend>
+        <p class="control-help">1. Auswahl öffnen &amp; lockeren Rahmen ums Motiv ziehen · 2. Motiv freistellen · 3. Hintergrund auffüllen.</p>
+        <button type="button" id="btn-toggle-select" class="btn-block" disabled>1. Auswahl-Modus öffnen</button>
+        <button type="button" id="btn-run-segment" class="btn-block" disabled>2. Motiv freistellen</button>
         <div id="mask-candidates" class="cand-row"></div>
-        <button type="button" id="btn-delete-mask" class="btn-block" disabled>Maske & Hintergrund entfernen</button>
-        <div id="vector-controls" hidden>
-          <div class="tool-row">
-            <button type="button" id="btn-vector-add-path" disabled>+ Neuer Pfad</button>
-            <button type="button" id="btn-vector-delete-path" disabled>Pfad löschen</button>
-          </div>
-          <div id="vector-path-list" class="vector-path-list"></div>
-          <label><span class="row"><span>Ecken abrunden (px)</span><span id="vector-roundness-val" class="mono">0</span></span>
-            <input id="vector-roundness" type="range" min="0" max="100" step="1" value="0" />
-          </label>
-          <label class="row-inline"><span>Anwendung</span><select id="vector-mode"><option value="replace">Ersetzen</option><option value="add">Zur Maske hinzufügen</option><option value="subtract">Von Maske abziehen</option></select></label>
-          <p class="control-help">Jeder Pfad hat eigene Rundung und Modus (= Ersetzen, + Hinzufügen, − Abziehen). Mit „+ Neuer Pfad“ legst du z. B. eine Aussparung an.</p>
-          <div class="tool-row">
-            <button type="button" id="btn-vector-undo" disabled>Pfad-Punkt zurück</button>
-            <button type="button" id="btn-vector-clear" disabled>Pfad leeren</button>
-          </div>
-          <button type="button" id="btn-vector-apply" class="primary" disabled>Pfad als Maske übernehmen</button>
-          <p class="control-help">Klick: Punkt setzen · Ziehen: verschieben · Klick auf Kante: einfügen · Rechtsklick: löschen · Doppelklick: rund/spitz.</p>
-        </div>
-        <label class="row-inline"><span>Markierungsfarbe</span><select id="mask-tint-color"><option value="green">Grün</option><option value="magenta">Magenta</option></select></label>
-        <label class="row-inline"><span>Ansicht</span><select id="mask-view-mode"><option value="both">Fläche + Kontur</option><option value="fill">Nur Fläche</option><option value="contour">Nur Kontur</option></select></label>
-        <label><span class="row"><span>Maske anpassen (px)</span><span id="mask-morph-val" class="mono">0</span></span>
-          <input id="mask-morph" type="range" min="-15" max="15" step="1" value="0" disabled />
-        </label>
-        <p class="control-help">Vergrößert (+) oder verkleinert (−) die Auswahl selbst. Danach „Hintergrund auffüllen“ neu starten.</p>
-        <details>
-          <summary>Erweiterte Füll-Optionen</summary>
-          <p class="control-help">Diese Regler wirken erst beim Klick auf „Hintergrund auffüllen“ und ändern nur den Hintergrund, nicht das Motiv.</p>
-          <label><span class="row"><span>Füllbereich erweitern (px)</span><span id="val-dilate" class="mono">10</span></span>
-            <input id="inpaint-dilate" type="range" min="0" max="30" step="1" value="10" />
-          </label>
-          <label><span class="row"><span>Übergang weichzeichnen (px)</span><span id="val-feather" class="mono">4</span></span>
-            <input id="inpaint-feather" type="range" min="0" max="20" step="1" value="4" />
-          </label>
-        </details>
         <p id="bg-dirty-hint" class="control-help warning-box hidden">Die Maske wurde geändert – bitte den Hintergrund neu auffüllen.</p>
-        <button type="button" id="btn-run-inpaint" class="btn-block" disabled>Hintergrund auffüllen</button>
+        <button type="button" id="btn-run-inpaint" class="btn-block" disabled>3. Hintergrund auffüllen</button>
+
+        <details id="segment-refine-details">
+          <summary>Feinkorrektur &amp; Werkzeuge (Punkte, Pfad, Rand)</summary>
+          <div class="tool-row">
+            <button type="button" data-tool="box" class="is-active" disabled>Box ziehen</button>
+            <button type="button" data-tool="pos" disabled>+ Punkt</button>
+            <button type="button" data-tool="neg" disabled>- Punkt</button>
+            <button type="button" id="btn-clear-prompts" disabled>Leeren</button>
+            <button type="button" id="tool-vector" disabled>Pfad</button>
+          </div>
+          <div class="tool-row">
+            <button type="button" id="btn-undo-point" disabled>Punkt zurück</button>
+            <button type="button" id="btn-clear-box" disabled>Rahmen löschen</button>
+          </div>
+          <div id="vector-controls" hidden>
+            <div class="tool-row">
+              <button type="button" id="btn-vector-add-path" disabled>+ Neuer Pfad</button>
+              <button type="button" id="btn-vector-delete-path" disabled>Pfad löschen</button>
+            </div>
+            <div id="vector-path-list" class="vector-path-list"></div>
+            <label><span class="row"><span>Ecken abrunden (px)</span><span id="vector-roundness-val" class="mono">0</span></span>
+              <input id="vector-roundness" type="range" min="0" max="100" step="1" value="0" />
+            </label>
+            <label class="row-inline"><span>Anwendung</span><select id="vector-mode"><option value="replace">Ersetzen</option><option value="add">Zur Maske hinzufügen</option><option value="subtract">Von Maske abziehen</option></select></label>
+            <p class="control-help">Jeder Pfad hat eigene Rundung und Modus (= Ersetzen, + Hinzufügen, − Abziehen). Mit „+ Neuer Pfad“ legst du z. B. eine Aussparung an.</p>
+            <div class="tool-row">
+              <button type="button" id="btn-vector-undo" disabled>Pfad-Punkt zurück</button>
+              <button type="button" id="btn-vector-clear" disabled>Pfad leeren</button>
+            </div>
+            <button type="button" id="btn-vector-apply" class="primary" disabled>Pfad als Maske übernehmen</button>
+            <p class="control-help">Klick: Punkt setzen · Ziehen: verschieben · Klick auf Kante: einfügen · Rechtsklick: löschen · Doppelklick: rund/spitz.</p>
+          </div>
+          <label class="row-inline"><span>Markierungsfarbe</span><select id="mask-tint-color"><option value="green">Grün</option><option value="magenta">Magenta</option></select></label>
+          <label class="row-inline"><span>Ansicht</span><select id="mask-view-mode"><option value="both">Fläche + Kontur</option><option value="fill">Nur Fläche</option><option value="contour">Nur Kontur</option></select></label>
+          <label><span class="row"><span>Maske anpassen (px)</span><span id="mask-morph-val" class="mono">0</span></span>
+            <input id="mask-morph" type="range" min="-15" max="15" step="1" value="0" disabled />
+          </label>
+          <p class="control-help">Vergrößert (+) oder verkleinert (−) die Auswahl selbst. Danach „Hintergrund auffüllen“ neu starten.</p>
+          <details>
+            <summary>Erweiterte Füll-Optionen</summary>
+            <p class="control-help">Diese Regler wirken erst beim Klick auf „Hintergrund auffüllen“ und ändern nur den Hintergrund, nicht das Motiv.</p>
+            <label><span class="row"><span>Füllbereich erweitern (px)</span><span id="val-dilate" class="mono">10</span></span>
+              <input id="inpaint-dilate" type="range" min="0" max="30" step="1" value="10" />
+            </label>
+            <label><span class="row"><span>Übergang weichzeichnen (px)</span><span id="val-feather" class="mono">4</span></span>
+              <input id="inpaint-feather" type="range" min="0" max="20" step="1" value="4" />
+            </label>
+          </details>
+          <button type="button" id="btn-delete-mask" class="btn-block" disabled>Maske &amp; Hintergrund entfernen</button>
+        </details>
       </fieldset>
 
-      <fieldset>
-        <legend>Darstellung</legend>
-        <label>
-          Darstellungsmodus
-          <select id="mode">
-            <option value="document">Dokumenten-Flug (3D-Ebene)</option>
-            <option value="photo_parallax">Foto-2.5D-Parallax</option>
-          </select>
-        </label>
-        <p class="control-help">Dokumenten-Modus: der Ausschnitt schwebt als 3D-Ebene. Foto-Modus: ganzes Bild mit Parallax-Tiefe.</p>
-      </fieldset>
+      <button type="button" class="primary btn-block" data-goto-tab="focus">Weiter zu 2. Fokus &amp; Kamera →</button>
 
       <details>
-        <summary>Alternative: Ohne Server / Demo laden</summary>
-        <p class="control-help">Nur für schnelle Tests – hier sind KI-Funktionen und Video-Export deaktiviert.</p>
+        <summary>Testbild oder Datei ohne Server öffnen</summary>
+        <p class="control-help">Nur für schnelle Vorschauen – KI-Funktionen und Video-Export sind hier deaktiviert.</p>
         <label>
           Bild / Scan (PNG, JPG, WebP)
           <input id="file-image" type="file" accept="image/*" />
@@ -541,6 +719,11 @@
           <input id="file-depth" type="file" accept="image/*" />
         </label>
         <button type="button" id="btn-demo">Demo-Urkunde laden</button>
+      </details>
+
+      <details id="system-info-details">
+        <summary>Systeminfo (Technik)</summary>
+        <div id="system-info" class="status-line">Wird ermittelt …</div>
       </details>
       </section>
 
@@ -595,7 +778,7 @@
       </fieldset>
 
       <fieldset id="panel-parallax" class="hidden">
-        <legend>2.5D-Tiefe</legend>
+        <legend>3D-Tiefenwirkung</legend>
         <label><span class="row"><span>3D-Bewegungsstärke</span><span id="val-px" class="mono"></span></span>
           <input id="parallax-strength" type="range" min="0.00" max="0.22" step="0.005" value="0.065" />
         </label>
@@ -622,6 +805,7 @@
             <button type="button" id="btn-view-start">Start ansehen</button>
             <button type="button" id="btn-view-end">Ende ansehen</button>
             <button type="button" id="btn-reset-view">Ansicht zurücksetzen</button>
+            <button type="button" id="btn-swap-keyframes" title="Start- und End-Ansicht gegeneinander tauschen">Start ↔ Ende tauschen</button>
           </div>
           <div class="btn-grid">
             <button type="button" id="btn-set-start">Start übernehmen</button>
@@ -630,12 +814,13 @@
           <p class="control-help">Im Bild ziehen verschiebt die Ansicht, Mausrad zoomt. „Start/Ende übernehmen“ merkt sich die aktuelle Ansicht als Fahrplan-Punkt.</p>
           <div id="cam-status" class="status-line"></div>
         </fieldset>
+        <button type="button" class="primary btn-block" data-goto-tab="look">Weiter zu 3. Look →</button>
       </section>
 
       <section id="tab-look" class="tab-panel hidden">
         <fieldset>
           <legend>Optik &amp; Look</legend>
-          <label><span class="row"><span>Schärfentiefe (DoF)</span><span id="val-dof" class="mono"></span></span>
+          <label><span class="row"><span>Hintergrund-Unschärfe</span><span id="val-dof" class="mono"></span></span>
             <input id="dof-amount" type="range" min="0.000" max="0.035" step="0.001" value="0.018" />
           </label>
           <p class="control-help">Weicher Unschärfe-Hof um das scharfe Zentrum – wie bei einer Nahaufnahme.</p>
@@ -653,6 +838,7 @@
           </label>
           <p class="control-help">Ganz leichte Kamera-Bewegung, als würde jemand filmen.</p>
         </fieldset>
+        <button type="button" class="primary btn-block" data-goto-tab="export">Weiter zu 4. Export →</button>
       </section>
 
       <section id="tab-export" class="tab-panel hidden">
@@ -703,37 +889,59 @@
           </label>
           <p class="control-help">1080×1920 ist hochkant – z. B. für Social Media.</p>
           <label>
-            FPS
-            <select id="export-fps">
-              <option value="25" selected>25</option>
-              <option value="30">30</option>
-              <option value="50">50</option>
+            Videoqualität
+            <select id="export-quality-preset">
+              <option value="18">Hoch (sehr scharf, größere Datei)</option>
+              <option value="20" selected>Standard (empfohlen)</option>
+              <option value="24">Kompakt (kleinere Datei)</option>
             </select>
           </label>
-          <label>
-            Encoder
-            <select id="export-encoder" disabled></select>
-          </label>
-          <p class="control-help">h264_nvenc ist schnell (Grafikkarte), libx264 ist der Fallback ohne Grafik.</p>
-          <label class="row">
-            <span>Qualität (CRF/CQ)</span>
-            <input id="export-quality" type="number" min="14" max="30" value="20" style="width: 72px;" />
-          </label>
-          <p class="control-help">Kleinerer Wert = bessere Qualität, größere Datei. 18–22 ist ein guter Mittelwert.</p>
+          <details id="export-advanced">
+            <summary>Experten-Optionen (Bildrate, Encoder &amp; Feineinstellung)</summary>
+            <label>
+              Bildrate (FPS)
+              <select id="export-fps">
+                <option value="25" selected>25 (Standard)</option>
+                <option value="30">30</option>
+                <option value="50">50 (sehr flüssig)</option>
+              </select>
+            </label>
+            <label>
+              Encoder
+              <select id="export-encoder" disabled></select>
+            </label>
+            <p class="control-help">Hardware-Encoder (NVENC) sind schnell; libx264 ist der universelle Software-Fallback.</p>
+            <label class="row">
+              <span>Feinwert (CRF/CQ)</span>
+              <input id="export-quality" type="number" min="14" max="30" value="20" style="width: 72px;" />
+            </label>
+            <p class="control-help">Kleinerer Wert = höhere Qualität, größere Datei (18–24 üblich).</p>
+          </details>
           <div class="btn-grid">
             <button type="button" class="primary" id="btn-export-video" disabled>Video exportieren</button>
             <button type="button" id="btn-cancel-export" disabled>Abbrechen</button>
           </div>
           <progress id="export-progress" max="1" value="0"></progress>
           <div id="export-status" class="status-line"></div>
-          <a id="export-download" class="hidden" download>Download</a>
+          <a id="export-download" class="btn-link hidden" download>Video herunterladen</a>
+          <video id="export-video-preview" class="export-video hidden" controls playsinline></video>
+        </fieldset>
+
+        <fieldset id="exports-list-fieldset">
+          <legend>Fertige Videos</legend>
+          <div id="exports-list" class="exports-list">
+            <div class="status-line">Noch keine Export-Videos vorhanden.</div>
+          </div>
         </fieldset>
 
         <fieldset>
-          <legend>Projekt</legend>
-          <button type="button" id="btn-save-project" class="btn-block" disabled>Projekt auf Server speichern</button>
-          <button type="button" id="btn-export-json" class="btn-block">project.json speichern</button>
-          <p class="control-help">„project.json speichern“ lädt alle Einstellungen als Datei auf den Rechner – funktioniert auch ohne Backend.</p>
+          <legend>Projekt speichern</legend>
+          <button type="button" id="btn-save-project" class="btn-block" disabled>Änderungen speichern</button>
+          <details>
+            <summary>Erweitert / Sicherungskopie</summary>
+            <button type="button" id="btn-export-json" class="btn-block">Einstellungen als Datei laden (project.json)</button>
+            <p class="control-help">Speichert alle Einstellungen als Backup-Datei auf dem Rechner – funktioniert auch ohne Server.</p>
+          </details>
         </fieldset>
       </section>
     </aside>
@@ -742,6 +950,14 @@
       <div id="stage-wrap">
         <canvas id="stage"></canvas>
         <canvas id="select-overlay" class="hidden"></canvas>
+        <div id="select-floating-bar" class="stage-floating-bar hidden">
+          <button type="button" id="btn-select-done" class="primary">Fertig · Zurück zur 3D-Vorschau</button>
+        </div>
+        <div id="stage-cam-bar" class="stage-cam-bar" aria-label="Kamera-Steuerung">
+          <button type="button" id="btn-cam-zoom-in" title="Heranzoomen">+</button>
+          <button type="button" id="btn-cam-zoom-out" title="Wegzoomen">−</button>
+          <button type="button" id="btn-cam-fit" title="Ansicht zurücksetzen">↺</button>
+        </div>
         <div id="safe-frame"><div id="safe-frame-label"></div></div>
         <svg id="cutout-overlay" aria-hidden="true">
           <polygon id="cutout-poly-bg" points="" />
@@ -752,7 +968,7 @@
           <g data-corner="br"><circle class="cutout-hit" r="14" cx="0" cy="0" /><circle class="cutout-grip" r="6" cx="0" cy="0" /></g>
           <g data-corner="bl"><circle class="cutout-hit" r="14" cx="0" cy="0" /><circle class="cutout-grip" r="6" cx="0" cy="0" /></g>
         </svg>
-        <div class="hint">Ziehen: verschieben · Mausrad: zoomen · Tab 2: als Start/Ende übernehmen</div>
+        <div class="hint">Ziehen: verschieben · Mausrad/+−: zoomen · Leertaste: Play/Pause</div>
         <div id="vendor-error"></div>
         <div id="toast-container" aria-live="polite" aria-atomic="true"></div>
       </div>

@@ -119,3 +119,53 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 - Untracked Dummy-Datei `Leeres Dokument.txt` entfernen und `struktur.md` + `roadmap.md` einchecken.
 - Port in `app/main.py` (`__main__`: `8092`) an `start.sh` (`8091`) angleichen.
 - Falls Mehrsprachigkeit geplant ist (Verweis auf `locales/` in `AGENTS.md`): UI-Strings zentral auslagern; andernfalls Hinweis in `AGENTS.md` präzisieren.
+
+---
+
+## Phase 5: UI/UX für weniger technikaffine Personen & Funktions-Feinschliff (Priorität: Hoch–Mittel)
+
+Ziel: Die technisch bereits sehr starke Engine so verpacken, dass auch Museumsmitarbeitende, Archivar:innen oder Redakteur:innen ohne Vorwissen in 3–4 klaren Schritten zum fertigen Video kommen.
+
+### 5.1 Alltagssprache, aufgeräumter Kopfbereich & Experten-Accordion
+- **Problem:** Der Sidebar-Kopf zeigt Entwickler-Infos (`Three.js-Stage`, `warm_worker`, `h264_nvenc`); Slider zeigen rohe Shader-Floats (`0.065 · 30 %`); Fachbegriffe wie `2.5D-Parallax`, `DoF`, `CRF/CQ`, `Keyframe`, `project.json` wirken abschreckend.
+- **Maßnahme:**
+  - Kopfbereich auf einfachen Ampel-Status reduzieren (`● Bereit` / `● Offline-Modus`) und technische Systeminfos in ein eingeklapptes `<details>Systeminfo</details>` verschieben.
+  - Slider-Anzeigen für Laien auf verständliche Prozent- oder Stufenwerte (`30 %`) vereinfachen.
+  - Export-Qualität als einfaches Dropdown (**Hoch / Standard / Kompakt**) statt invertiertem `CRF/CQ`-Zahlenfeld; Encoder, CRF und `project.json`-Export in ein `<details>Experten-Optionen</details>` verschieben.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Durchgang aller 4 Tabs im Browser ohne Fachjargon im Hauptfluss.
+
+### 5.2 Geführter Ablauf (Modus zuerst, Kontext-Sichtbarkeit, „Weiter →“ & Checkliste)
+- **Problem:** Die Wahl des Darstellungsmodus (`Dokument` vs. `Foto-3D`) steht ganz unten in Tab 1, obwohl sie bestimmt, ob Tiefe & Freistellen überhaupt nötig sind. Es fehlt ein sichtbarer Fortschritt („Was ist erledigt, was fehlt noch?“) und ein „Weiter“-Button zum nächsten Tab.
+- **Maßnahme:**
+  - Moduswahl („Dokument hervorheben“ vs. „Foto räumlich bewegen“) nach oben in Tab 1 direkt unter die Bildauswahl ziehen; im Dokumenten-Modus die Foto-KI-Blöcke (Tiefe, Freistellen) automatisch einklappen/ausblenden.
+  - Kleine Status-Checkliste im Kopfbereich oder Tab 1 (`✓ Bild`, `✓ Tiefe`, `○ Motiv`, `○ Hintergrund`) + „Weiter zu Schritt 2 →“-Buttons am Tab-Ende.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Modus wechseln -> nicht benötigte KI-Blöcke verschwinden; Schritt-für-Schritt-Durchlauf ohne Scroll-Suche.
+
+### 5.3 Direktspeichern / Auto-Save & Drag-and-Drop-Upload
+- **Problem:** Das Badge `● Ungespeichert` ist oben sichtbar, der zugehörige Button „Projekt auf Server speichern“ liegt aber versteckt in Tab 4. Bild-Upload erfordert 2 getrennte Schritte (Datei wählen + Button klicken) ohne Drag & Drop.
+- **Maßnahme:**
+  - Klickbaren „Speichern“-Button direkt neben `● Ungespeichert` in die Sticky-Leiste setzen (oder optionales Auto-Save nach 2 s Inaktivität).
+  - Drag-&-Drop-Zone für Bilder direkt in Tab 1 (und auf der leeren Bühne) mit direktem Anlegen des Projekts.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Bild per Drag & Drop ablegen -> Projekt wird angelegt; Änderung in Tab 2 direkt über Sticky-Header speicherbar.
+
+### 5.4 Einfacherer Auswahl-Modus (Freistellen) & Bühnen-Bedienung
+- **Problem:** Das `Motiv freistellen`-Fieldset enthält 15+ Steuerelemente auf einmal; auf der Auswahl-Bühne fehlt ein direkter „Fertig“-Button. In der 3D-Vorschau fehlen Zoom-Buttons (`+`/`−`), „Start ↔ Ende tauschen“ und `Leertaste` für Play/Pause.
+- **Maßnahme:**
+  - Freistell-Bereich auf den 3-Schritt-Kern straffen (`Auswahl öffnen` → `Motiv freistellen` → `Hintergrund auffüllen`); Feinwerkzeuge (Vektorpfad, Maskenfarbe, Ansicht, Morph, Dilate/Feather) in ein aufklappbares „Feinkorrektur“-Panel legen.
+  - Schwebende Aktionsleiste direkt auf `#select-overlay` (`Fertig / Zurück zur 3D-Vorschau`, `Rückgängig`).
+  - `Leertaste` für Play/Pause, Button **„Start ↔ Ende tauschen“** in Tab 2 und kompakte Zoom-/Reset-Buttons auf der Bühne.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Tastatursteuerung (`Space`, `Esc`), Start/Ende tauschen und Freistell-Flow im Browser prüfen.
+
+### 5.5 Projekt- & Export-Verwaltung im UI (Anbindung an Phase 2.3)
+- **Problem:** Die Backend-Endpunkte `DELETE /api/projects/{id}`, `GET /api/exports` und `DELETE /api/exports/{filename}` sind im Frontend noch nicht angebunden. Nach dem Export erscheint nur ein unscheinbarer Text-Link `Download` ohne Video-Vorschau.
+- **Maßnahme:**
+  - Projekt löschen (mit Bestätigung) und Umbenennen direkt bei der Projektauswahl ergänzen.
+  - Fertigen Export prominent als Download-Button + eingebetteten `<video controls>`-Player anzeigen sowie eine kompakte Liste bisheriger Exports (Abspielen / Herunterladen / Löschen) in Tab 4 einbinden.
+  - Browser-`confirm()`-Dialoge mittelfristig durch eigene, Kiosk-taugliche Inline-Bestätigungen ersetzen.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Projekt im UI löschen; Export-Liste wird geladen, Video lässt sich direkt im Browser abspielen und löschen.
+
