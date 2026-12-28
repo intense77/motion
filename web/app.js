@@ -286,11 +286,12 @@ const FG_FRAG = `
     vec2 dx = vec2(texel.x, 0.0);
     vec2 dy = vec2(0.0, texel.y);
     vec2 dd = vec2(texel.x, texel.y);
+    float mL = texture2D(uMaskMap, vUv - dx).r;
+    float mR = texture2D(uMaskMap, vUv + dx).r;
+    float mD = texture2D(uMaskMap, vUv - dy).r;
+    float mU = texture2D(uMaskMap, vUv + dy).r;
     float m = texture2D(uMaskMap, vUv).r * 0.28;
-    m += texture2D(uMaskMap, vUv + dx).r * 0.12;
-    m += texture2D(uMaskMap, vUv - dx).r * 0.12;
-    m += texture2D(uMaskMap, vUv + dy).r * 0.12;
-    m += texture2D(uMaskMap, vUv - dy).r * 0.12;
+    m += (mR + mL + mU + mD) * 0.12;
     m += texture2D(uMaskMap, vUv + dd).r * 0.06;
     m += texture2D(uMaskMap, vUv - dd).r * 0.06;
     m += texture2D(uMaskMap, vUv + vec2(dd.x, -dd.y)).r * 0.06;
@@ -298,6 +299,17 @@ const FG_FRAG = `
     float alpha = smoothstep(0.18, 0.82, m);
     if (alpha < 0.02) discard;
     vec3 col = texture2D(uMap, vUv).rgb;
+    // Farbsaum-Schutz (Edge Decontamination): am äußeren Übergangsrand leicht
+    // in Richtung Masken-Inneres samplen, um Himmels-/Hintergrund-Halos zu dämpfen.
+    if (alpha < 0.85) {
+      vec2 grad = vec2(mR - mL, mU - mD);
+      float gLen = length(grad);
+      if (gLen > 0.02) {
+        vec2 inwardUv = clamp(vUv + (grad / gLen) * texel * 1.5, 0.0, 1.0);
+        vec3 innerCol = texture2D(uMap, inwardUv).rgb;
+        col = mix(col, innerCol, (1.0 - alpha) * 0.55);
+      }
+    }
 
     float vigDist = length((vUv - 0.5) * vec2(1.05, 1.0));
     col *= 1.0 - smoothstep(0.42, 0.96, vigDist) * uVignetteAmount;
@@ -1491,6 +1503,15 @@ async function boot() {
     inpaintPreviewCanvas: null, // amber-orange/cyan Vorschau des Füllpuffers (dilate/feather)
     inpaintPreviewKey: '',      // Cache-Key `${dilate}|${feather}|${shift}`
     lastScores: [],
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    panning: false,
+    panStart: null,
+    spaceDown: false,
+    brushRadius: 24,
+    brushStroke: null,          // { mode: 'add'|'erase', radius, points: [[x, y], ...] }
+    brushHoverPx: null,         // [cx, cy] in Overlay-CSS-Pixeln für Pinsel-Vorschaukreis
   };
 
   // Vektorpfad-Controller (Multi-Pfad, siehe web/vector-paths.js). Der gesamte
@@ -1514,6 +1535,13 @@ async function boot() {
 
     const depthBtn = el('btn-run-depth');
     if (depthBtn) depthBtn.disabled = !backendOnline || aiJobRunning || isExporting;
+    const autoSegBtn = el('btn-auto-segment');
+    if (autoSegBtn) {
+      const hasDepth = !!(state.assets && state.assets.depth);
+      autoSegBtn.disabled = !(canInteract && hasDepth);
+    }
+    const doneInpBtn = el('btn-select-done-inpaint');
+    if (doneInpBtn) doneInpBtn.disabled = !(canInteract && hasMask);
 
     const toggleBtn = el('btn-toggle-select');
     if (toggleBtn) {
@@ -1543,6 +1571,14 @@ async function boot() {
       const hasCandidates = !!((state.assets && state.assets.mask_candidates) || []).length;
       delMaskBtn.disabled = !(canInteract && (hasMask || !!bgCleanTex || hasCandidates));
     }
+    const invertBtn = el('btn-invert-mask');
+    if (invertBtn) invertBtn.disabled = !(canInteract && hasMask);
+    const brushControls = el('brush-controls');
+    if (brushControls) {
+      brushControls.hidden = !(selectMode && (selState.tool === 'brush_add' || selState.tool === 'brush_erase'));
+    }
+    const zoomResetBtn = el('btn-sel-zoom-reset');
+    if (zoomResetBtn) zoomResetBtn.textContent = `${Math.round((selState.zoom || 1) * 100)} %`;
     // Morph-Slider nur bei aktiver Maske und Interaktion freischalten.
     const morphSlider = el('mask-morph');
     if (morphSlider) morphSlider.disabled = !(canInteract && hasMask);
@@ -1596,7 +1632,8 @@ async function boot() {
     const cr = isMagenta ? 235 : 40;
     const cg = isMagenta ? 50 : 225;
     const cb = isMagenta ? 180 : 90;
-    const wantContour = maskViewMode === 'contour' || maskViewMode === 'both';
+    const isCutoutDark = maskViewMode === 'cutout_dark';
+    const wantContour = maskViewMode === 'contour' || maskViewMode === 'both' || isCutoutDark;
     const wantFill = maskViewMode === 'fill' || maskViewMode === 'both';
     for (let y = 0; y < mh; y++) {
       for (let x = 0; x < mw; x++) {
@@ -1622,7 +1659,21 @@ async function boot() {
             }
           }
         }
-        if (isContour && wantContour) {
+        if (isCutoutDark) {
+          if (val <= 127) {
+            d[i] = 10;
+            d[i + 1] = 12;
+            d[i + 2] = 16;
+            d[i + 3] = 215;
+          } else if (isContour) {
+            d[i] = 240;
+            d[i + 1] = 246;
+            d[i + 2] = 255;
+            d[i + 3] = 210;
+          } else {
+            d[i + 3] = 0;
+          }
+        } else if (isContour && wantContour) {
           d[i] = cr;
           d[i + 1] = cg;
           d[i + 2] = cb;
@@ -1884,11 +1935,12 @@ async function boot() {
     }
     const iw = img.naturalWidth;
     const ih = img.naturalHeight;
-    const scale = Math.min(cw / iw, ch / ih);
+    const baseScale = Math.min(cw / iw, ch / ih);
+    const scale = baseScale * (selState.zoom || 1);
     const dw = iw * scale;
     const dh = ih * scale;
-    const dx = (cw - dw) * 0.5;
-    const dy = (ch - dh) * 0.5;
+    const dx = (cw - dw) * 0.5 + (selState.panX || 0);
+    const dy = (ch - dh) * 0.5 + (selState.panY || 0);
     selState.drawRect = { dx, dy, dw, dh, iw, ih };
 
     ctx.drawImage(img, dx, dy, dw, dh);
@@ -1965,6 +2017,45 @@ async function boot() {
 
     if (selState.tool === 'vector') {
       vectorPaths.drawOverlay(ctx, selState.drawRect);
+    }
+
+    // Live-Vorschau für Pinsel-/Radiergummi-Strich + Pinselkreis am Cursor
+    if (selState.brushStroke && selState.brushStroke.points.length > 0) {
+      const st = selState.brushStroke;
+      const strokeW = Math.max(2, st.radius * 2 * (dw / iw));
+      ctx.save();
+      ctx.strokeStyle = st.mode === 'add' ? 'rgba(34, 197, 94, 0.72)' : 'rgba(239, 68, 68, 0.72)';
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.lineWidth = strokeW;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (st.points.length === 1) {
+        const sx = dx + (st.points[0][0] / iw) * dw;
+        const sy = dy + (st.points[0][1] / ih) * dh;
+        ctx.beginPath();
+        ctx.arc(sx, sy, strokeW * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        st.points.forEach(([px, py], idx) => {
+          const sx = dx + (px / iw) * dw;
+          const sy = dy + (py / ih) * dh;
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if ((selState.tool === 'brush_add' || selState.tool === 'brush_erase') && selState.brushHoverPx) {
+      const rCss = Math.max(2, (selState.brushRadius || 24) * (dw / iw));
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(selState.brushHoverPx[0], selState.brushHoverPx[1], rCss, 0, Math.PI * 2);
+      ctx.strokeStyle = selState.tool === 'brush_add' ? '#22c55e' : '#ef4444';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.restore();
     }
 
     ctx.save();
@@ -2089,11 +2180,16 @@ async function boot() {
 
   function setSelectMode(open) {
     if (open && (!activeProjectId || !backendOnline || isExporting)) return;
+    const wasOpen = selectMode;
     selectMode = !!open;
     if (selectMode && state.playing) {
       // Overlay braucht ein ruhendes Bild – playback pausieren
       state.playing = false;
       if (playBtn) playBtn.textContent = 'Play';
+    }
+    if (wasOpen && !selectMode && backendOnline) {
+      // Im Museum-Profil ggf. temporären SAM-Session-Worker freigeben
+      fetch('/api/mask/session/close', { method: 'POST' }).catch(() => {});
     }
     if (selectOverlayEl) selectOverlayEl.classList.toggle('hidden', !selectMode);
     const floatBar = el('select-floating-bar');
@@ -2126,23 +2222,31 @@ async function boot() {
     selState.workProjectId = null;
     selState.maskTintCanvas = null;
     selState.lastScores = [];
+    selState.zoom = 1;
+    selState.panX = 0;
+    selState.panY = 0;
+    selState.panning = false;
+    selState.panStart = null;
+    selState.brushStroke = null;
+    selState.brushHoverPx = null;
     vectorPaths.reset();
     renderMaskCandidates();
     updateSegmentControls();
   }
 
-  async function runSegmentJob() {
+  async function runSegmentJob(opts = {}) {
     if (!activeProjectId || aiJobRunning) return;
     if (selState.points.length === 0 && !selState.box) {
       setActionStatus('Bitte zuerst eine Box ziehen oder Punkte setzen.', true);
       return;
     }
+    const usePrevMask = !!(opts && opts.usePrevMask);
     const pid = activeProjectId;
     aiJobRunning = true;
     updateSegmentControls();
     setActionStatus('Motiv wird freigestellt …', 'busy');
     try {
-      const res = await withBusyButton(el('btn-run-segment'), 'Stelle Motiv frei … (~2–6 s)', () =>
+      const res = await withBusyButton(el('btn-run-segment'), 'Stelle Motiv frei …', () =>
         apiJson(`/api/projects/${encodeURIComponent(pid)}/segment`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2151,6 +2255,7 @@ async function boot() {
             box: selState.box,
             multimask: true,
             feather: 0,
+            use_prev_mask: usePrevMask,
           }),
         })
       );
@@ -2374,6 +2479,69 @@ async function boot() {
     } catch (err) {
       setActionStatus('Maske konnte nicht entfernt werden: ' + err.message, 'error');
       showToast('Maske konnte nicht entfernt werden: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
+  async function commitBrushStroke(stroke) {
+    if (!activeProjectId || aiJobRunning || !stroke || !stroke.points.length) return;
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    try {
+      await apiJson(`/api/projects/${encodeURIComponent(pid)}/mask/paint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ strokes: [stroke] }),
+      });
+      if (activeProjectId !== pid) return;
+      const newMaskTex = await loadServerTexture(serverFileUrl(pid, 'mask.png'));
+      if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
+      setMaskTexture(newMaskTex);
+      selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
+      resetMaskMorphUi();
+      lastInpaintedMask = null;
+      if (bgCleanTex) bgDirty = true;
+      state.assets.mask = 'mask.png';
+      delete state.assets.mask_selected;
+      drawSelectOverlay();
+    } catch (err) {
+      setActionStatus('Pinsel-Korrektur fehlgeschlagen: ' + err.message, 'error');
+      showToast('Pinsel-Korrektur fehlgeschlagen: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
+  async function invertMaskOnServer() {
+    if (!activeProjectId || aiJobRunning) return;
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus('Auswahl wird umgekehrt …', 'busy');
+    try {
+      await withBusyButton(el('btn-invert-mask'), 'Kehre um …', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/mask/invert`, { method: 'POST' })
+      );
+      if (activeProjectId !== pid) return;
+      const newMaskTex = await loadServerTexture(serverFileUrl(pid, 'mask.png'));
+      if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
+      setMaskTexture(newMaskTex);
+      selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
+      resetMaskMorphUi();
+      lastInpaintedMask = null;
+      if (bgCleanTex) bgDirty = true;
+      state.assets.mask = 'mask.png';
+      delete state.assets.mask_selected;
+      drawSelectOverlay();
+      setActionStatus(`Auswahl umgekehrt (${timeStampHHMM()}).`, 'ok');
+      showToast('Auswahl wurde umgekehrt.', 'ok', 2000);
+    } catch (err) {
+      setActionStatus('Umkehren fehlgeschlagen: ' + err.message, 'error');
+      showToast('Umkehren fehlgeschlagen: ' + err.message, 'error');
     } finally {
       aiJobRunning = false;
       updateSegmentControls();
@@ -2770,7 +2938,7 @@ async function boot() {
       const used = (result && result.backend_used) ? result.backend_used : backend;
       const device = (result && result.device) ? ` auf ${result.device}` : '';
       console.debug(`[depth] Backend: ${used}${device}`);
-      updateProjectChecklist();
+      updateSegmentControls();
       setActionStatus(`Tiefe wurde berechnet (${timeStampHHMM()}).`, 'ok');
       showToast('Tiefenkarte wurde berechnet.', 'ok');
       flashButtonSuccess(btn, '✓ Tiefe berechnet');
@@ -3115,10 +3283,58 @@ async function boot() {
     bindImageDropTarget(stageWrap);
   }
 
+  async function runAutoSegmentJob() {
+    if (!activeProjectId || aiJobRunning) return;
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus('Hauptmotiv wird automatisch erkannt …', 'busy');
+    try {
+      const res = await withBusyButton(el('btn-auto-segment'), 'Erkenne Hauptmotiv …', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/segment/auto`, { method: 'POST' })
+      );
+      if (activeProjectId !== pid) return;
+      if (Array.isArray(res.auto_box)) selState.box = res.auto_box;
+      if (Array.isArray(res.auto_points)) selState.points = res.auto_points;
+      selState.lastScores = Array.isArray(res.scores) ? res.scores : [];
+      resetMaskMorphUi();
+      const proj = await apiJson(`/api/projects/${encodeURIComponent(pid)}`);
+      if (proj && proj.assets) state.assets = Object.assign({}, state.assets, proj.assets);
+      else state.assets.mask = res.mask_asset || 'mask.png';
+      const newMaskTex = await loadServerTexture(serverFileUrl(pid, state.assets.mask || 'mask.png'));
+      if (activeProjectId !== pid) { newMaskTex.dispose(); return; }
+      setMaskTexture(newMaskTex);
+      lastInpaintedMask = null;
+      if (bgCleanTex) bgDirty = true;
+      selState.maskTintCanvas = buildMaskTintCanvas(newMaskTex.image);
+      renderMaskCandidates();
+      if (!selectMode) setSelectMode(true);
+      else drawSelectOverlay();
+      setActionStatus(`Hauptmotiv erkannt (${timeStampHHMM()}). Bei Bedarf anpassen oder „Fertig & Hintergrund füllen“ klicken.`, 'ok');
+      showToast('Hauptmotiv automatisch erkannt.', 'ok');
+      flashButtonSuccess(el('btn-auto-segment'), '✓ Erkannt');
+    } catch (err) {
+      setActionStatus('Auto-Erkennung fehlgeschlagen: ' + err.message, 'error');
+      showToast('Auto-Erkennung fehlgeschlagen: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
   el('btn-toggle-select').addEventListener('click', () => setSelectMode(!selectMode));
   {
+    const autoBtn = el('btn-auto-segment');
+    if (autoBtn) autoBtn.addEventListener('click', runAutoSegmentJob);
     const doneBtn = el('btn-select-done');
     if (doneBtn) doneBtn.addEventListener('click', () => setSelectMode(false));
+    const doneInpBtn = el('btn-select-done-inpaint');
+    if (doneInpBtn) {
+      doneInpBtn.addEventListener('click', () => {
+        setSelectMode(false);
+        if ((state.assets && state.assets.mask) || maskTex) runInpaintJob();
+      });
+    }
   }
   for (const btn of selToolBtns) {
     btn.addEventListener('click', () => {
@@ -3166,9 +3382,34 @@ async function boot() {
     drawSelectOverlay();
     updateSegmentControls();
   });
-  el('btn-run-segment').addEventListener('click', runSegmentJob);
+  el('btn-run-segment').addEventListener('click', () => runSegmentJob({ usePrevMask: false }));
   el('btn-run-inpaint').addEventListener('click', runInpaintJob);
   el('btn-delete-mask').addEventListener('click', deleteMaskFromServer);
+  {
+    const invertBtn = el('btn-invert-mask');
+    if (invertBtn) invertBtn.addEventListener('click', invertMaskOnServer);
+    const brushSlider = el('brush-size');
+    const brushVal = el('brush-size-val');
+    if (brushSlider) {
+      brushSlider.addEventListener('input', () => {
+        selState.brushRadius = Math.max(2, parseInt(brushSlider.value, 10) || 24);
+        if (brushVal) brushVal.textContent = String(selState.brushRadius);
+        if (selectMode) drawSelectOverlay();
+      });
+    }
+    const setSelZoom = (newZoom) => {
+      selState.zoom = Math.max(1, Math.min(6, newZoom));
+      if (selState.zoom <= 1.001) { selState.zoom = 1; selState.panX = 0; selState.panY = 0; }
+      updateSegmentControls();
+      drawSelectOverlay();
+    };
+    const zIn = el('btn-sel-zoom-in');
+    const zOut = el('btn-sel-zoom-out');
+    const zReset = el('btn-sel-zoom-reset');
+    if (zIn) zIn.addEventListener('click', () => setSelZoom((selState.zoom || 1) * 1.35));
+    if (zOut) zOut.addEventListener('click', () => setSelZoom((selState.zoom || 1) / 1.35));
+    if (zReset) zReset.addEventListener('click', () => setSelZoom(1));
+  }
   // ---------- Vektorpfad-Tool: Regler/Buttons ----------
   // Rundungs-Slider, Modus-Auswahl, Undo/Clear sowie Pfad-Liste bindet der
   // Controller einmalig selbst (vectorPaths.bindControls). Nur "Anwenden"
@@ -3232,18 +3473,62 @@ async function boot() {
       // Vektor-Tool: Rechtsklick löscht den nächstgelegenen Ankerpunkt
       // (Löschung passiert zusätzlich in vectorPaths.handlePointerDown bei button===2).
     });
+    selectOverlayEl.addEventListener('wheel', (e) => {
+      if (!selectMode || !selState.workImg) return;
+      e.preventDefault();
+      const rect = selectOverlayEl.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const oldZoom = selState.zoom || 1;
+      const factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+      const newZoom = Math.max(1, Math.min(6, oldZoom * factor));
+      if (newZoom <= 1.001) {
+        selState.zoom = 1;
+        selState.panX = 0;
+        selState.panY = 0;
+      } else {
+        const cw = selectOverlayEl.clientWidth;
+        const ch = selectOverlayEl.clientHeight;
+        const ratio = newZoom / oldZoom;
+        selState.panX = (cx - cw * 0.5) - ((cx - cw * 0.5) - (selState.panX || 0)) * ratio;
+        selState.panY = (cy - ch * 0.5) - ((cy - ch * 0.5) - (selState.panY || 0)) * ratio;
+        selState.zoom = newZoom;
+      }
+      updateSegmentControls();
+      drawSelectOverlay();
+    }, { passive: false });
     selectOverlayEl.addEventListener('pointerdown', (e) => {
       if (!selectMode || !selState.workImg || aiJobRunning) return;
+      if (e.button === 1 || (e.button === 0 && selState.spaceDown)) {
+        selState.panning = true;
+        selState.panStart = [e.clientX - (selState.panX || 0), e.clientY - (selState.panY || 0)];
+        try { selectOverlayEl.setPointerCapture(e.pointerId); } catch (_) { /* optional */ }
+        selectOverlayEl.style.cursor = 'grabbing';
+        return;
+      }
       const pt = clientToWorkPx(e.clientX, e.clientY);
       if (!pt) return;
       if (selState.tool === 'vector') {
         vectorPaths.handlePointerDown(e);
         return;
       }
+      if (selState.tool === 'brush_add' || selState.tool === 'brush_erase') {
+        if (e.button !== 0) return;
+        selState.brushStroke = {
+          mode: selState.tool === 'brush_add' ? 'add' : 'erase',
+          radius: selState.brushRadius || 24,
+          points: [pt],
+        };
+        try { selectOverlayEl.setPointerCapture(e.pointerId); } catch (_) { /* optional */ }
+        drawSelectOverlay();
+        return;
+      }
       if (e.button === 2) {
         selState.points.push([pt[0], pt[1], 0]);
         drawSelectOverlay();
         updateSegmentControls();
+        const autoRun = el('sam-auto-run');
+        if (autoRun && autoRun.checked) runSegmentJob({ usePrevMask: !!maskTex });
         return;
       }
       if (e.button !== 0) return;
@@ -3256,11 +3541,29 @@ async function boot() {
         selState.points.push([pt[0], pt[1], selState.tool === 'pos' ? 1 : 0]);
         drawSelectOverlay();
         updateSegmentControls();
+        const autoRun = el('sam-auto-run');
+        if (autoRun && autoRun.checked) runSegmentJob({ usePrevMask: !!maskTex });
       }
     });
     selectOverlayEl.addEventListener('pointermove', (e) => {
+      if (selState.panning && selState.panStart) {
+        selState.panX = e.clientX - selState.panStart[0];
+        selState.panY = e.clientY - selState.panStart[1];
+        drawSelectOverlay();
+        return;
+      }
       if (selState.tool === 'vector') {
         vectorPaths.handlePointerMove(e);
+        return;
+      }
+      if (selState.tool === 'brush_add' || selState.tool === 'brush_erase') {
+        const rect = selectOverlayEl.getBoundingClientRect();
+        selState.brushHoverPx = [e.clientX - rect.left, e.clientY - rect.top];
+        if (selState.brushStroke) {
+          const pt = clientToWorkPx(e.clientX, e.clientY);
+          if (pt) selState.brushStroke.points.push(pt);
+        }
+        drawSelectOverlay();
         return;
       }
       if (!selState.dragStart) return;
@@ -3270,6 +3573,19 @@ async function boot() {
       drawSelectOverlay();
     });
     const finishBoxDrag = () => {
+      if (selState.panning) {
+        selState.panning = false;
+        selState.panStart = null;
+        selectOverlayEl.style.cursor = '';
+        return;
+      }
+      if (selState.brushStroke) {
+        const stroke = selState.brushStroke;
+        selState.brushStroke = null;
+        drawSelectOverlay();
+        commitBrushStroke(stroke);
+        return;
+      }
       if (!selState.dragStart || !selState.dragCurrent) return;
       const x1 = Math.min(selState.dragStart[0], selState.dragCurrent[0]);
       const y1 = Math.min(selState.dragStart[1], selState.dragCurrent[1]);
@@ -3279,13 +3595,21 @@ async function boot() {
       selState.dragCurrent = null;
       if (x2 - x1 >= 5 && y2 - y1 >= 5) {
         selState.box = [x1, y1, x2, y2];
+        drawSelectOverlay();
+        updateSegmentControls();
+        const autoRun = el('sam-auto-run');
+        if (autoRun && autoRun.checked) runSegmentJob({ usePrevMask: false });
+        return;
       }
       drawSelectOverlay();
       updateSegmentControls();
     };
     selectOverlayEl.addEventListener('pointerup', () => { vectorPaths.finishDrag(); finishBoxDrag(); });
     selectOverlayEl.addEventListener('pointercancel', () => { vectorPaths.finishDrag(); finishBoxDrag(); });
-    selectOverlayEl.addEventListener('pointerleave', () => { vectorPaths.handlePointerLeave(); });
+    selectOverlayEl.addEventListener('pointerleave', () => {
+      vectorPaths.handlePointerLeave();
+      if (selState.brushHoverPx) { selState.brushHoverPx = null; drawSelectOverlay(); }
+    });
     // Doppelklick auf Ankerpunkt: rund ↔ spitz umschalten.
     selectOverlayEl.addEventListener('dblclick', (e) => {
       if (!selectMode || selState.tool !== 'vector') return;
@@ -3303,7 +3627,18 @@ async function boot() {
         const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
         e.preventDefault();
-        togglePlayback();
+        if (selectMode) {
+          selState.spaceDown = true;
+          if (selectOverlayEl) selectOverlayEl.style.cursor = 'grab';
+        } else {
+          togglePlayback();
+        }
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space' && selState.spaceDown) {
+        selState.spaceDown = false;
+        if (selectOverlayEl && !selState.panning) selectOverlayEl.style.cursor = '';
       }
     });
   }

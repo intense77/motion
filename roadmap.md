@@ -169,3 +169,44 @@ Ziel: Die technisch bereits sehr starke Engine so verpacken, dass auch Museumsmi
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Projekt im UI löschen; Export-Liste wird geladen, Video lässt sich direkt im Browser abspielen und löschen.
 
+---
+
+## Phase 6: Masken-Workflow, Echtzeit-SAM & Kantenqualität (Priorität: Hoch)
+
+Ziel: Schnellere, präzisere und für Laien mühelose Freistellung – optimiert für sowohl **Workstation (2× Quadro RTX 6000, 64 GB RAM)** als auch **Museum (1× RTX 2000 Ada 16 GB, 16 GB RAM)**.
+
+### 6.1 SAM-Embedding-Cache, `mask_input`-Logits & Sofort-Vorschau bei Klick
+- **Problem:** `predictor.set_image(rgb)` (~85–90 % der SAM-Rechenzeit) läuft bei jedem Korrektur-Klick erneut; `mask_input=None` ignoriert vorherige Logits; Nutzer müssen nach jedem Punkt manuell „Motiv freistellen“ klicken.
+- **Maßnahme:**
+  - In `app/workers/sam_worker.py`: Image-Embedding pro `(input_path, mtime, size)` im Prozess cachen (`embedding_reused: true`) sowie Low-Res-Logits (`256×256`, `mask_logits.npy`) speichern und bei Folge-Klicks als `mask_input` übergeben.
+  - In `app/main.py` & `app/worker_pool.py`: `use_prev_mask` durchreichen, Kandidaten-Logits bei `mask/select` mitkopieren, Logits bei `DELETE /mask` bereinigen, `evict()` / `POST /api/mask/session/close` bereitstellen.
+  - In `web/index.html` & `web/app.js`: Option „Sofort aktualisieren bei Rahmen / Klick“ (Default aktiv) -> Box-Loslassen oder `+`/`−`-Punkt löst direkt `/segment` aus.
+- **Betroffene Dateien:** `app/workers/sam_worker.py`, `app/worker_pool.py`, `app/main.py`, `web/index.html`, `web/app.js`
+- **Verifikation:** Unit-Tests für Logit-Dateien/Cleanup + 2. Segment-Klick auf Workstation meldet `embedding_reused: true`.
+
+### 6.2 Pinsel / Radiergummi, Zoom & Pan und Freistell-Vorschau im Auswahl-Modus
+- **Problem:** Kein Zoom/Pan auf `#select-overlay` für feine Details, kein intuitiver Pinsel (`+`/`−`) für kleine Randpatzer, keine Vorschau „Motiv freigestellt vor dunklem Hintergrund / Schachbrett“ und kein „Auswahl umkehren“.
+- **Maßnahme:**
+  - Zoom & Pan (Mausrad / `+`/`−`, Leertaste+Ziehen) im Auswahl-Overlay.
+  - Pinsel-Werkzeug (`+` hinzufügen / `−` radieren, Größenregler) mit `POST /api/projects/{id}/mask/paint` sowie 1-Klick „Auswahl umkehren“ (`POST /api/projects/{id}/mask/invert`).
+  - Ansichtsmodus „Freigestellt (dunkel)“ im Auswahl-Overlay.
+- **Betroffene Dateien:** `app/main.py`, `web/index.html`, `web/app.js`
+- **Verifikation:** Pinselstrich & Invertieren im Overlay + Reload-Persistenz prüfen.
+
+### 6.3 1-Klick-Workflow: „Hauptmotiv automatisch erkennen“ & „Fertig & Hintergrund füllen“
+- **Problem:** Nutzer müssen immer manuell eine Box ziehen und anschließend separat „Hintergrund auffüllen“ starten.
+- **Maßnahme:**
+  - Wenn `depth_16bit.png` existiert: `POST /api/projects/{id}/segment/auto` leitet aus dem Vordergrund-Cluster der Tiefenkarte automatisch Start-Box/Punkte für SAM 2.1 ab (0 MB extra VRAM).
+  - Schwebender Button „Fertig & Hintergrund auffüllen“ auf `#select-overlay` schließt die Auswahl und stößt LaMa direkt an (auf Z8 optional `target="stage"` auf `cuda:1`).
+- **Betroffene Dateien:** `app/main.py`, `web/index.html`, `web/app.js`
+- **Verifikation:** 1-Klick Auto-Vorschlag auf Bild mit Tiefenkarte + nahtloser Übergang in 3D-Ansicht.
+
+### 6.4 Kantenqualität: Guided Filter (Edge-Aware Matting) & Halo-Schutz
+- **Problem:** Harte Binarisierung + `MORPH_CLOSE (5 px)` schließt feine Zwischenräume und erzeugt beim Hochskalieren von `work.png` auf `stage.png` leichte Treppen oder helle Randsäume.
+- **Maßnahme:**
+  - Schneller OpenCV/NumPy Guided Filter (< 30 ms CPU, 0 MB VRAM) entlang der Maskenkante gegen das RGB-Bild (optional in `stage.png`-Auflösung).
+  - Dezente Farbsaum-Unterdrückung am äußeren Rand im `FG_FRAG`-Shader.
+- **Betroffene Dateien:** `app/workers/sam_worker.py`, `web/app.js`
+- **Verifikation:** Visueller Vergleich an kontrastreichen Kanten (Gebäude/Himmel, Bäume) auf Z8 und Museum.
+
+

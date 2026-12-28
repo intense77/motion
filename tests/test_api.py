@@ -215,6 +215,88 @@ class TestBackendApi(unittest.IsolatedAsyncioTestCase):
             await pool.shutdown()
         self.assertEqual(len(pool._procs), 0)
 
+    async def test_mask_select_copies_logits_and_delete_cleans_up(self) -> None:
+        png = _sample_png()
+        m._MAX_UPLOAD_BYTES = 1024 * 1024
+        created = await m.create_project(file=_FakeUpload("m.png", png), mode="photo_parallax", name="MaskTest")
+        pid = created["id"]
+        pdir = m.PROJECTS_DIR / pid
+
+        # Zwei Kandidatenmasken + passende Low-Res-Logits anlegen
+        cv2.imwrite(str(pdir / "mask_0.png"), np.full((48, 48), 255, dtype=np.uint8))
+        cv2.imwrite(str(pdir / "mask_1.png"), np.zeros((48, 48), dtype=np.uint8))
+        logits_0 = np.ones((1, 256, 256), dtype=np.float32) * 2.5
+        logits_1 = np.ones((1, 256, 256), dtype=np.float32) * -1.5
+        np.save(str(pdir / "mask_logits_0.npy"), logits_0)
+        np.save(str(pdir / "mask_logits_1.npy"), logits_1)
+        m.update_project(pid, {"assets": {"mask_candidates": ["mask_0.png", "mask_1.png"]}})
+
+        # Kandidat 1 auswählen -> mask_logits.npy übernimmt mask_logits_1.npy
+        sel = await m.project_mask_select(pid, {"index": 1})
+        self.assertEqual(sel["mask_selected"], "mask_1.png")
+        copied = np.load(str(pdir / "mask_logits.npy"))
+        self.assertTrue(np.allclose(copied, logits_1))
+
+        # Maske löschen -> räumt auch mask_logits*.npy weg
+        res_del = await m.project_mask_delete(pid)
+        self.assertIn("mask_logits.npy", res_del["deleted"])
+        self.assertFalse((pdir / "mask_logits.npy").exists())
+        self.assertFalse((pdir / "mask_logits_0.npy").exists())
+        self.assertFalse((pdir / "mask_logits_1.npy").exists())
+
+        # Session-Close-Endpoint läuft sauber
+        sess = await m.close_mask_session()
+        self.assertIn("evicted", sess)
+
+    async def test_mask_paint_and_invert(self) -> None:
+        png = _sample_png(64, 64)
+        m._MAX_UPLOAD_BYTES = 1024 * 1024
+        created = await m.create_project(file=_FakeUpload("p.png", png), mode="photo_parallax", name="PaintTest")
+        pid = created["id"]
+
+        # Pinselstrich (add) erzeugt Maske
+        r_add = m.paint_mask(pid, {"strokes": [{"mode": "add", "radius": 10, "points": [[20, 20], [44, 20]]}]})
+        self.assertEqual(r_add["mask"], "mask.png")
+        cov_add = r_add["coverage"]
+        self.assertGreater(cov_add, 0.1)
+
+        # Radierer (erase) verkleinert Maske
+        r_erase = m.paint_mask(pid, {"strokes": [{"mode": "erase", "radius": 10, "points": [[20, 20], [44, 20]]}]})
+        self.assertLess(r_erase["coverage"], cov_add)
+
+        # Invertieren kehrt Coverage um (~1.0 - cov)
+        r_inv = m.invert_mask(pid)
+        self.assertAlmostEqual(r_inv["coverage"], round(1.0 - r_erase["coverage"], 4), places=3)
+
+    def test_auto_prompt_from_depth_and_guided_refine(self) -> None:
+        from app.workers.sam_worker import _guided_refine_mask
+
+        work = Path(self._tmp.name) / "auto"
+        work.mkdir()
+        # Tiefenkarte: dunkler Hintergrund, heller Vordergrund-Block in der Mitte
+        depth = np.full((100, 100), 5000, dtype=np.uint16)
+        depth[30:70, 35:65] = 60000
+        depth_p = work / "depth_16bit.png"
+        cv2.imwrite(str(depth_p), depth)
+
+        box, pts = m._auto_prompt_from_depth(depth_p, 100, 100)
+        self.assertEqual(len(box), 4)
+        self.assertLessEqual(box[0], 35)
+        self.assertGreaterEqual(box[2], 64)
+        self.assertTrue(any(p[2] == 1 for p in pts))
+        self.assertTrue(any(p[2] == 0 for p in pts))
+
+        # Guided Filter hält Inneres (255) & Außen (0) stabil und liefert uint8 gleicher Form
+        rgb = np.full((64, 64, 3), 30, dtype=np.uint8)
+        rgb[16:48, 16:48] = 220
+        mask = np.zeros((64, 64), dtype=np.uint8)
+        mask[16:48, 16:48] = 255
+        refined = _guided_refine_mask(mask, rgb, radius=4, eps=1e-3)
+        self.assertEqual(refined.shape, mask.shape)
+        self.assertEqual(refined.dtype, np.uint8)
+        self.assertEqual(int(refined[32, 32]), 255)
+        self.assertEqual(int(refined[2, 2]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

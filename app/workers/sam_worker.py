@@ -53,8 +53,9 @@ _CONFIG_BY_VARIANT = {
     "large": "configs/sam2.1/sam2.1_hiera_l.yaml",
 }
 
-# Prozess-lokaler Modell-Cache (aktiv im warm_worker-Modus; im subprocess-Modus mit Prozessende frei).
+# Prozess-lokaler Modell- & Embedding-Cache (aktiv im warm_worker-Modus; im subprocess-Modus mit Prozessende frei).
 _SAM_PREDICTOR_CACHE: dict[tuple[str, str, str], Any] = {}
+_SAM_IMAGE_STATE: dict[tuple[str, str, str], tuple[str, int, int]] = {}
 
 
 def _resolve_models_dir() -> Path:
@@ -192,6 +193,52 @@ def _clean_binary_mask(
     if total == 0 or not np.any(binary):
         return binary
 
+
+def _guided_refine_mask(
+    mask_u8: Any,
+    rgb_u8: Any,
+    radius: int = 4,
+    eps: float = 1e-3,
+) -> Any:
+    """Kanten-geführte Maskenverfeinerung (Fast Guided Filter, reines OpenCV/NumPy).
+
+    Zieht die Maskenkante innerhalb eines schmalen Randbands an echte RGB-Kanten
+    heran, ohne das Motiv-Innere oder den Hintergrund anzutasten (0 MB VRAM).
+    """
+    import cv2
+    import numpy as np
+
+    if radius <= 0:
+        return mask_u8
+    binary = (np.asarray(mask_u8) > 127).astype(np.uint8) * 255
+    if not np.any(binary) or np.all(binary == 255):
+        return binary
+
+    guide = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    p = binary.astype(np.float32) / 255.0
+    ksize = (2 * radius + 1, 2 * radius + 1)
+
+    mean_i = cv2.boxFilter(guide, cv2.CV_32F, ksize)
+    mean_p = cv2.boxFilter(p, cv2.CV_32F, ksize)
+    corr_i = cv2.boxFilter(guide * guide, cv2.CV_32F, ksize)
+    corr_ip = cv2.boxFilter(guide * p, cv2.CV_32F, ksize)
+
+    var_i = np.maximum(corr_i - mean_i * mean_i, 0.0)
+    cov_ip = corr_ip - mean_i * mean_p
+    a = cov_ip / (var_i + eps)
+    b = mean_p - a * mean_i
+
+    mean_a = cv2.boxFilter(a, cv2.CV_32F, ksize)
+    mean_b = cv2.boxFilter(b, cv2.CV_32F, ksize)
+    q = np.clip(mean_a * guide + mean_b, 0.0, 1.0)
+
+    # Nur im schmalen Kantenband anwenden -> Inneres bleibt 255, Außen bleibt 0.
+    bk = 2 * (radius + 1) + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (bk, bk))
+    band = cv2.dilate(binary, kernel) - cv2.erode(binary, kernel)
+    refined = np.where(band > 0, np.round(q * 255.0), binary).astype(np.uint8)
+    return refined
+
     # 1. Isolierte weiße Sprenkel entfernen (Maske niemals komplett leeren).
     min_speckle_px = int(round(total * min_speckle_ratio)) if min_speckle_ratio > 0 else 0
     if min_speckle_px > 0:
@@ -227,6 +274,52 @@ def _clean_binary_mask(
     return binary
 
 
+def _guided_refine_mask(
+    mask_u8: Any,
+    rgb_u8: Any,
+    radius: int = 4,
+    eps: float = 1e-3,
+) -> Any:
+    """Kanten-geführte Maskenverfeinerung (Fast Guided Filter, reines OpenCV/NumPy).
+
+    Zieht die Maskenkante innerhalb eines schmalen Randbands an echte RGB-Kanten
+    heran, ohne das Motiv-Innere oder den Hintergrund anzutasten (0 MB VRAM).
+    """
+    import cv2
+    import numpy as np
+
+    if radius <= 0:
+        return mask_u8
+    binary = (np.asarray(mask_u8) > 127).astype(np.uint8) * 255
+    if not np.any(binary) or np.all(binary == 255):
+        return binary
+
+    guide = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    p = binary.astype(np.float32) / 255.0
+    ksize = (2 * radius + 1, 2 * radius + 1)
+
+    mean_i = cv2.boxFilter(guide, cv2.CV_32F, ksize)
+    mean_p = cv2.boxFilter(p, cv2.CV_32F, ksize)
+    corr_i = cv2.boxFilter(guide * guide, cv2.CV_32F, ksize)
+    corr_ip = cv2.boxFilter(guide * p, cv2.CV_32F, ksize)
+
+    var_i = np.maximum(corr_i - mean_i * mean_i, 0.0)
+    cov_ip = corr_ip - mean_i * mean_p
+    a = cov_ip / (var_i + eps)
+    b = mean_p - a * mean_i
+
+    mean_a = cv2.boxFilter(a, cv2.CV_32F, ksize)
+    mean_b = cv2.boxFilter(b, cv2.CV_32F, ksize)
+    q = np.clip(mean_a * guide + mean_b, 0.0, 1.0)
+
+    # Nur im schmalen Kantenband anwenden -> Inneres bleibt 255, Außen bleibt 0.
+    bk = 2 * (radius + 1) + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (bk, bk))
+    band = cv2.dilate(binary, kernel) - cv2.erode(binary, kernel)
+    refined = np.where(band > 0, np.round(q * 255.0), binary).astype(np.uint8)
+    return refined
+
+
 def run_sam_job(
     input_path: str | Path,
     output_path: str | Path,
@@ -241,6 +334,9 @@ def run_sam_job(
     min_speckle_ratio: float = 0.0003,
     min_hole_ratio: float = 0.003,
     close_px: int = 5,
+    mask_input_path: Optional[str | Path] = None,
+    logits_out_path: Optional[str | Path] = None,
+    edge_refine: bool = True,
 ) -> dict[str, Any]:
     """SAM-2.1-Segmentierung ausführen. Gibt ein Ergebnis-Dictionary zurück.
 
@@ -318,6 +414,20 @@ def run_sam_job(
     if box:
         box_arr = np.asarray(_clip_box(_parse_box(box), w, h), dtype=np.float32)
 
+    # Optionale Low-Res-Logits (1, 256, 256) aus vorherigem Schritt für stabile Verfeinerung.
+    mask_input_arr: Optional[np.ndarray] = None
+    if mask_input_path:
+        mp = Path(mask_input_path)
+        if mp.is_file():
+            try:
+                loaded_logits = np.load(str(mp)).astype(np.float32)
+                if loaded_logits.ndim == 2:
+                    loaded_logits = loaded_logits[None, ...]
+                if loaded_logits.shape == (1, 256, 256):
+                    mask_input_arr = loaded_logits
+            except Exception as exc:  # noqa: BLE001
+                _log(f"[sam_worker] WARNUNG: mask_input konnte nicht geladen werden: {exc}")
+
     # Lazy-Import der schweren Backends (erst hier, nicht auf Modulebene).
     try:
         import torch  # type: ignore
@@ -339,6 +449,8 @@ def run_sam_job(
 
     masks: Optional[np.ndarray] = None
     scores: Optional[np.ndarray] = None
+    low_res_logits: Optional[np.ndarray] = None
+    embedding_reused = False
     try:
         # stdout strikt für die JSON-Zeile reservieren: Modellaufbau,
         # set_image und predict (Hydra/torch/logging) laufen über stderr.
@@ -354,26 +466,35 @@ def run_sam_job(
                 )
                 predictor = SAM2ImagePredictor(sam_model)
                 _SAM_PREDICTOR_CACHE[cache_key] = predictor
-            predictor.set_image(rgb)
+                _SAM_IMAGE_STATE.pop(cache_key, None)
+
+            st = input_path.stat()
+            img_sig = (str(input_path.resolve()), st.st_mtime_ns, st.st_size)
+            if _SAM_IMAGE_STATE.get(cache_key) == img_sig:
+                embedding_reused = True
+            else:
+                predictor.set_image(rgb)
+                _SAM_IMAGE_STATE[cache_key] = img_sig
+
             with torch.inference_mode():
                 if torch_device.type == "cuda":
                     # Kein bf16 auf sm_75 (Turing): nur float16-Autocast.
                     with torch.amp.autocast("cuda", dtype=torch.float16):
-                        masks, scores, _low_res = predictor.predict(
+                        masks, scores, low_res_logits = predictor.predict(
                             point_coords=point_coords,
                             point_labels=point_labels,
                             box=box_arr,
-                            mask_input=None,
+                            mask_input=mask_input_arr,
                             multimask_output=multimask,
                             return_logits=False,
                             normalize_coords=True,
                         )
                 else:
-                    masks, scores, _low_res = predictor.predict(
+                    masks, scores, low_res_logits = predictor.predict(
                         point_coords=point_coords,
                         point_labels=point_labels,
                         box=box_arr,
-                        mask_input=None,
+                        mask_input=mask_input_arr,
                         multimask_output=multimask,
                         return_logits=False,
                         normalize_coords=True,
@@ -405,7 +526,7 @@ def run_sam_job(
             return cv2.GaussianBlur(mask_u8, (ksize, ksize), 0)
         return mask_u8
 
-    # Jeden Kandidaten genau einmal binär bereinigen (vor eventuellem --feather).
+    # Jeden Kandidaten bereinigen und optional kanten-geführt verfeinern (vor --feather).
     cleaned_masks = [
         _clean_binary_mask(
             _to_uint8(masks_np[i]),
@@ -415,8 +536,14 @@ def run_sam_job(
         )
         for i in range(masks_np.shape[0])
     ]
+    if edge_refine:
+        cleaned_masks = [_guided_refine_mask(m_u8, rgb, radius=4, eps=1e-3) for m_u8 in cleaned_masks]
 
-    # Kandidatenmasken bei --multimask zusätzlich ablegen.
+    # Kandidatenmasken bei --multimask zusätzlich ablegen (+ passende Low-Res-Logits).
+    low_res_np = np.asarray(low_res_logits, dtype=np.float32) if low_res_logits is not None else None
+    if low_res_np is not None and low_res_np.ndim == 2:
+        low_res_np = low_res_np[None, ...]
+
     candidates: list[str] = []
     if candidates_dir is not None:
         cdir = Path(candidates_dir)
@@ -425,10 +552,17 @@ def run_sam_job(
             path = cdir / f"mask_{i}.png"
             cv2.imwrite(str(path), _apply_feather(mask_u8))
             candidates.append(str(path))
+            if low_res_np is not None and i < low_res_np.shape[0]:
+                np.save(str(cdir / f"mask_logits_{i}.npy"), low_res_np[i : i + 1])
 
     # Ausgewählte Maske (höchster Score) nach --output schreiben.
     final_mask = _apply_feather(cleaned_masks[best_index])
     cv2.imwrite(str(output_path), final_mask)
+
+    if logits_out_path and low_res_np is not None and best_index < low_res_np.shape[0]:
+        lop = Path(logits_out_path)
+        lop.parent.mkdir(parents=True, exist_ok=True)
+        np.save(str(lop), low_res_np[best_index : best_index + 1])
 
     mask_pixels = int(np.count_nonzero(final_mask))
     mask_ratio = mask_pixels / float(w * h) if w * h else 0.0
@@ -446,6 +580,8 @@ def run_sam_job(
         "scores": [float(s) for s in scores_np],
         "mask_pixels": mask_pixels,
         "mask_ratio": mask_ratio,
+        "embedding_reused": embedding_reused,
+        "used_mask_input": mask_input_arr is not None,
         "output": str(output_path),
         "candidates": candidates,
         "cleanup": {
@@ -529,6 +665,21 @@ def _build_parser() -> argparse.ArgumentParser:
         default=5,
         help="Elliptischer Kernel für MORPH_CLOSE gegen Kantenrisse in Pixeln (Default 5; 0 = aus).",
     )
+    parser.add_argument(
+        "--mask-input",
+        default=None,
+        help="Optionaler Pfad zu Low-Res-Logits (.npy, Form 1x256x256) für iterative Verfeinerung.",
+    )
+    parser.add_argument(
+        "--logits-out",
+        default=None,
+        help="Optionaler Ausgabepfad (.npy) für die Low-Res-Logits der gewählten Maske.",
+    )
+    parser.add_argument(
+        "--no-edge-refine",
+        action="store_true",
+        help="Guided-Filter-Kantenverfeinerung deaktivieren.",
+    )
     return parser
 
 
@@ -549,6 +700,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             min_speckle_ratio=args.min_speckle_ratio,
             min_hole_ratio=args.min_hole_ratio,
             close_px=args.close_px,
+            mask_input_path=args.mask_input,
+            logits_out_path=args.logits_out,
+            edge_refine=not args.no_edge_refine,
         )
     except FileNotFoundError as exc:
         _log(f"[sam_worker] FEHLER: {exc}")

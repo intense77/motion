@@ -707,6 +707,7 @@ async def project_segment(
         raise HTTPException(status_code=400, detail="Mindestens 'points' oder 'box' erforderlich.")
 
     multimask = bool(payload.get("multimask", True))
+    use_prev_mask = bool(payload.get("use_prev_mask", False))
     try:
         feather = int(payload.get("feather", 0))
     except (TypeError, ValueError) as exc:
@@ -714,22 +715,30 @@ async def project_segment(
     device = _resolve_job_device(payload)
 
     output_path = project_dir / "mask.png"
+    logits_path = project_dir / "mask_logits.npy"
+    mask_input_arg = str(logits_path) if (use_prev_mask and logits_path.is_file()) else None
     cmd = [
         sys.executable, "-m", "app.workers.sam_worker",
         "--input", str(input_path),
         "--output", str(output_path),
         "--device", device,
         "--feather", str(feather),
+        "--logits-out", str(logits_path),
     ]
+    if mask_input_arg is not None:
+        cmd += ["--mask-input", mask_input_arg]
     if points is not None:
         cmd += ["--points", json.dumps(points, ensure_ascii=False)]
     if box is not None:
         cmd += ["--box", json.dumps(box, ensure_ascii=False)]
     if multimask:
-        # Alte Kandidatenmasken entfernen, damit keine Reste aus früheren Läufen bleiben.
+        # Alte Kandidatenmasken & -Logits entfernen, damit keine Reste bleiben.
         for old in project_dir.glob("mask_*.png"):
             if old.is_file() and _MASK_CANDIDATE_RE.match(old.name):
                 old.unlink(missing_ok=True)
+        for old_l in project_dir.glob("mask_logits_*.npy"):
+            if old_l.is_file():
+                old_l.unlink(missing_ok=True)
         # Kandidaten flach direkt im Projektordner ablegen (mask_0.png, mask_1.png, ...).
         cmd += ["--multimask", "--candidates-dir", str(project_dir)]
 
@@ -746,6 +755,8 @@ async def project_segment(
             "multimask": multimask,
             "candidates_dir": str(project_dir) if multimask else None,
             "feather": feather,
+            "mask_input_path": mask_input_arg,
+            "logits_out_path": str(logits_path),
         },
         label="sam_worker",
     )
@@ -780,6 +791,98 @@ async def project_segment(
 
     result["mask_asset"] = "mask.png"
     return result
+
+
+def _auto_prompt_from_depth(
+    depth_path: Path, work_w: int, work_h: int
+) -> tuple[list[float], list[list[float]]]:
+    """Leitet aus depth_16bit.png (vorne = hell) automatisch Box + Startpunkte ab (0 MB VRAM)."""
+    import cv2
+    import numpy as np
+
+    raw = cv2.imread(str(depth_path), cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        raise HTTPException(status_code=500, detail="Tiefenkarte unlesbar.")
+    if raw.ndim == 3:
+        raw = raw[:, :, 0]
+    d = raw.astype(np.float32)
+    if d.shape[:2] != (work_h, work_w):
+        d = cv2.resize(d, (work_w, work_h), interpolation=cv2.INTER_AREA)
+    dmin, dmax = float(d.min()), float(d.max())
+    if dmax <= dmin:
+        # Flache Tiefenkarte -> konservativer zentraler Rahmen
+        box = [work_w * 0.2, work_h * 0.15, work_w * 0.8, work_h * 0.85]
+        pts = [[work_w * 0.5, work_h * 0.5, 1]]
+        return box, pts
+
+    norm = (d - dmin) / (dmax - dmin)
+    otsu_val, _ = cv2.threshold((norm * 255.0).astype(np.uint8), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    thresh = max(float(otsu_val) / 255.0, float(np.percentile(norm, 72)), 1e-4)
+    fg = (norm > thresh).astype(np.uint8) * 255
+    num, labels, stats, centroids = cv2.connectedComponentsWithStats(fg, connectivity=8)
+
+    best_lbl = -1
+    best_area = 0
+    for lbl in range(1, num):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        if area > best_area:
+            best_area = area
+            best_lbl = lbl
+
+    if best_lbl < 0 or best_area < max(16, int(work_w * work_h * 0.005)):
+        box = [work_w * 0.2, work_h * 0.15, work_w * 0.8, work_h * 0.85]
+        pts = [[work_w * 0.5, work_h * 0.5, 1]]
+        return box, pts
+
+    x = int(stats[best_lbl, cv2.CC_STAT_LEFT])
+    y = int(stats[best_lbl, cv2.CC_STAT_TOP])
+    bw = int(stats[best_lbl, cv2.CC_STAT_WIDTH])
+    bh = int(stats[best_lbl, cv2.CC_STAT_HEIGHT])
+    pad_x = max(4, int(round(bw * 0.04)))
+    pad_y = max(4, int(round(bh * 0.04)))
+    x1 = float(max(0, x - pad_x))
+    y1 = float(max(0, y - pad_y))
+    x2 = float(min(work_w - 1, x + bw + pad_x))
+    y2 = float(min(work_h - 1, y + bh + pad_y))
+    box = [x1, y1, x2, y2]
+
+    # Positiver Schwerpunkt innerhalb des Vordergrund-Clusters
+    cx, cy = float(centroids[best_lbl][0]), float(centroids[best_lbl][1])
+    pts: list[list[float]] = [[round(cx, 1), round(cy, 1), 1]]
+
+    # Optional bis zu 2 negative Hintergrundpunkte aus den dunkelsten (fernsten) Ecken
+    bg_thresh = float(np.percentile(norm, 25))
+    for bx, by in ((int(work_w * 0.05), int(work_h * 0.05)), (int(work_w * 0.95), int(work_h * 0.05))):
+        if norm[by, bx] <= bg_thresh and not (x1 <= bx <= x2 and y1 <= by <= y2):
+            pts.append([float(bx), float(by), 0])
+    return box, pts
+
+
+@app.post("/api/projects/{project_id}/segment/auto")
+async def project_segment_auto(project_id: str) -> dict[str, Any]:
+    """1-Klick-Motivvorschlag: leitet Box & Punkte aus depth_16bit.png ab und startet SAM 2.1."""
+    project_dir = _project_dir(project_id)
+    work_path = project_dir / "work.png"
+    depth_path = project_dir / "depth_16bit.png"
+    if not work_path.is_file():
+        raise HTTPException(status_code=404, detail="work.png fehlt.")
+    if not depth_path.is_file():
+        raise HTTPException(
+            status_code=400,
+            detail="Tiefenkarte fehlt – bitte zuerst „Tiefe berechnen“ ausführen.",
+        )
+
+    with Image.open(work_path) as im:
+        work_w, work_h = im.size
+
+    box, points = _auto_prompt_from_depth(depth_path, work_w, work_h)
+    res = await project_segment(
+        project_id,
+        payload={"box": box, "points": points, "multimask": True, "feather": 0, "use_prev_mask": False},
+    )
+    res["auto_box"] = box
+    res["auto_points"] = points
+    return res
 
 
 @app.post("/api/projects/{project_id}/mask/select")
@@ -826,9 +929,13 @@ async def project_mask_select(
     if src.parent != project_dir.resolve() or not src.is_file():
         raise HTTPException(status_code=404, detail="Datei nicht gefunden.")
 
-    # Atomar kopieren + project.json atomar aktualisieren.
+    # Atomar kopieren (+ zugehörige Low-Res-Logits, falls vorhanden) + project.json aktualisieren.
+    cand_idx = filename[len("mask_") : -len(".png")]
+    src_logits = project_dir / f"mask_logits_{cand_idx}.npy"
     with _project_lock(project_id):
         _atomic_write_bytes(project_dir / "mask.png", src.read_bytes())
+        if src_logits.is_file():
+            _atomic_write_bytes(project_dir / "mask_logits.npy", src_logits.read_bytes())
         meta = _read_project_json(project_dir)
         assets = meta.get("assets") if isinstance(meta.get("assets"), dict) else {}
         assets["mask"] = "mask.png"
@@ -1258,6 +1365,126 @@ def morph_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     return {"delta_px": delta_px, "mask": "mask.png", "coverage": coverage}
 
 
+@app.post("/api/projects/{project_id}/mask/paint")
+def paint_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Pinsel-/Radiergummi-Striche direkt auf mask.png anwenden (Koordinaten in work.png-Pixeln)."""
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Ungültiger Payload.")
+    strokes = payload.get("strokes")
+    if not isinstance(strokes, list) or not (1 <= len(strokes) <= 200):
+        raise HTTPException(status_code=400, detail="'strokes' muss eine Liste mit 1..200 Strichen sein.")
+
+    project_dir = _project_dir(project_id)
+    data = _read_project_json(project_dir)
+    assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+
+    import cv2
+    import numpy as np
+
+    work_name = assets.get("work") if isinstance(assets.get("work"), str) and assets.get("work") else "work.png"
+    work_path = project_dir / work_name
+    if not work_path.is_file():
+        raise HTTPException(status_code=404, detail="Referenzbild 'work' fehlt.")
+    ref = cv2.imread(str(work_path), cv2.IMREAD_GRAYSCALE)
+    if ref is None:
+        raise HTTPException(status_code=404, detail="Referenzbild 'work' unlesbar.")
+    h, w = ref.shape[:2]
+
+    mask_path = project_dir / "mask.png"
+    if mask_path.is_file():
+        existing = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+        if existing is None:
+            canvas = np.zeros((h, w), dtype=np.uint8)
+        elif existing.shape[:2] != (h, w):
+            canvas = cv2.resize(existing, (w, h), interpolation=cv2.INTER_NEAREST)
+        else:
+            canvas = existing
+        canvas = (canvas > 127).astype(np.uint8) * 255
+    else:
+        canvas = np.zeros((h, w), dtype=np.uint8)
+
+    for stroke in strokes:
+        if not isinstance(stroke, dict):
+            raise HTTPException(status_code=400, detail="Jeder Strich muss ein Objekt sein.")
+        mode = stroke.get("mode", "add")
+        if mode not in ("add", "erase"):
+            raise HTTPException(status_code=400, detail="mode muss 'add' oder 'erase' sein.")
+        radius_raw = stroke.get("radius", 16)
+        if isinstance(radius_raw, bool) or not isinstance(radius_raw, (int, float)):
+            raise HTTPException(status_code=400, detail="radius muss eine Zahl sein.")
+        radius = max(1, min(200, int(round(float(radius_raw)))))
+        pts_raw = stroke.get("points")
+        if not isinstance(pts_raw, list) or not (1 <= len(pts_raw) <= 5000):
+            raise HTTPException(status_code=400, detail="points muss 1..5000 Koordinaten enthalten.")
+        pts: list[tuple[int, int]] = []
+        for p in pts_raw:
+            if not isinstance(p, (list, tuple)) or len(p) != 2:
+                raise HTTPException(status_code=400, detail="Jeder Punkt muss [x, y] sein.")
+            x, y = p[0], p[1]
+            if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                raise HTTPException(status_code=400, detail="Koordinaten müssen Zahlen sein.")
+            pts.append((max(0, min(w - 1, int(round(float(x))))), max(0, min(h - 1, int(round(float(y)))))))
+
+        color = 255 if mode == "add" else 0
+        if len(pts) == 1:
+            cv2.circle(canvas, pts[0], radius, color, thickness=-1, lineType=cv2.LINE_AA)
+        else:
+            for i in range(len(pts) - 1):
+                cv2.line(canvas, pts[i], pts[i + 1], color, thickness=radius * 2, lineType=cv2.LINE_AA)
+            cv2.circle(canvas, pts[0], radius, color, thickness=-1, lineType=cv2.LINE_AA)
+            cv2.circle(canvas, pts[-1], radius, color, thickness=-1, lineType=cv2.LINE_AA)
+
+    out = (canvas > 127).astype(np.uint8) * 255
+    ok, encoded = cv2.imencode(".png", out)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
+    png_bytes = encoded.tobytes()
+    with _project_lock(project_id):
+        _atomic_write_bytes(project_dir / "mask.png", png_bytes)
+        _atomic_write_bytes(project_dir / "mask_base.png", png_bytes)
+        data = _read_project_json(project_dir)
+        assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+        assets["mask"] = "mask.png"
+        assets.pop("mask_selected", None)
+        data["assets"] = assets
+        _atomic_write_json(project_dir / "project.json", data)
+
+    return {"mask": "mask.png", "coverage": round(float((out > 127).mean()), 4)}
+
+
+@app.post("/api/projects/{project_id}/mask/invert")
+def invert_mask(project_id: str) -> dict[str, Any]:
+    """Aktive Maske umkehren (Hintergrund <-> Motiv)."""
+    project_dir = _project_dir(project_id)
+    mask_path = project_dir / "mask.png"
+    if not mask_path.is_file():
+        raise HTTPException(status_code=404, detail="Keine Maske zum Umkehren vorhanden.")
+
+    import cv2
+    import numpy as np
+
+    raw = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+    if raw is None:
+        raise HTTPException(status_code=500, detail="Maske konnte nicht gelesen werden.")
+    out = np.where(raw > 127, 0, 255).astype(np.uint8)
+    ok, encoded = cv2.imencode(".png", out)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
+    png_bytes = encoded.tobytes()
+    with _project_lock(project_id):
+        _atomic_write_bytes(project_dir / "mask.png", png_bytes)
+        _atomic_write_bytes(project_dir / "mask_base.png", png_bytes)
+        (project_dir / "mask_logits.npy").unlink(missing_ok=True)
+        data = _read_project_json(project_dir)
+        assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+        assets["mask"] = "mask.png"
+        assets.pop("mask_selected", None)
+        data["assets"] = assets
+        _atomic_write_json(project_dir / "project.json", data)
+
+    return {"mask": "mask.png", "coverage": round(float((out > 127).mean()), 4)}
+
+
 @app.delete("/api/projects/{project_id}/mask")
 async def project_mask_delete(project_id: str) -> dict[str, Any]:
     """Maske, Kandidaten und Inpaint-Hintergrund löschen (Zurücksetzen).
@@ -1275,13 +1502,17 @@ async def project_mask_delete(project_id: str) -> dict[str, Any]:
     meta = _read_project_json(project_dir)
 
     deleted: list[str] = []
-    for name in ("mask.png", "mask_base.png", "bg_clean.png"):
+    for name in ("mask.png", "mask_base.png", "bg_clean.png", "mask_logits.npy"):
         path = project_dir / name
         if path.is_file():
             path.unlink(missing_ok=True)
             deleted.append(name)
     for path in sorted(project_dir.glob("mask_*.png")):
         if path.is_file() and _MASK_CANDIDATE_RE.match(path.name):
+            path.unlink(missing_ok=True)
+            deleted.append(path.name)
+    for path in sorted(project_dir.glob("mask_logits_*.npy")):
+        if path.is_file():
             path.unlink(missing_ok=True)
             deleted.append(path.name)
 
@@ -1295,6 +1526,15 @@ async def project_mask_delete(project_id: str) -> dict[str, Any]:
             _atomic_write_json(project_dir / "project.json", meta)
 
     return {"deleted": deleted, "assets": meta.get("assets")}
+
+
+@app.post("/api/mask/session/close")
+async def close_mask_session() -> dict[str, Any]:
+    """Optionalen SAM-Session-Worker beenden, wenn keep_models_warm=False (z. B. Museum-Profil)."""
+    evicted = 0
+    if not PROFILE.keep_models_warm:
+        evicted = await _WARM_POOL.evict("sam")
+    return {"evicted": evicted, "keep_models_warm": PROFILE.keep_models_warm}
 
 
 @app.post("/api/projects/{project_id}/inpaint")

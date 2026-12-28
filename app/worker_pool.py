@@ -155,6 +155,13 @@ class WarmWorkerPool:
         result = reply.get("result")
         return result if isinstance(result, dict) else {}
 
+    async def evict(self, kind: str) -> int:
+        """Alle warmen Worker eines Typs (z. B. 'sam') sauber beenden, um VRAM/RAM freizugeben."""
+        keys = [k for k in list(self._procs.keys()) if k[0] == kind]
+        for key in keys:
+            await self._kill_proc(key)
+        return len(keys)
+
     async def shutdown(self) -> None:
         """Alle warmen Worker sauber beenden (z. B. beim Server-Shutdown)."""
         items = list(self._procs.items())

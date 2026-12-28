@@ -647,8 +647,13 @@
 
       <fieldset id="segment-fieldset">
         <legend>Motiv freistellen (optional)</legend>
-        <p class="control-help">1. Auswahl öffnen &amp; lockeren Rahmen ums Motiv ziehen · 2. Motiv freistellen · 3. Hintergrund auffüllen.</p>
+        <p class="control-help">1. Automatisch erkennen oder Auswahl öffnen · 2. Motiv prüfen · 3. Hintergrund auffüllen.</p>
+        <button type="button" id="btn-auto-segment" class="btn-block" disabled>✨ Hauptmotiv automatisch erkennen</button>
         <button type="button" id="btn-toggle-select" class="btn-block" disabled>1. Auswahl-Modus öffnen</button>
+        <label class="row-inline">
+          <input id="sam-auto-run" type="checkbox" checked />
+          Sofort aktualisieren bei Rahmen / Klick
+        </label>
         <button type="button" id="btn-run-segment" class="btn-block" disabled>2. Motiv freistellen</button>
         <div id="mask-candidates" class="cand-row"></div>
         <p id="bg-dirty-hint" class="control-help warning-box hidden">Die Maske wurde geändert – bitte den Hintergrund neu auffüllen.</p>
@@ -660,13 +665,21 @@
             <button type="button" data-tool="box" class="is-active" disabled>Box ziehen</button>
             <button type="button" data-tool="pos" disabled>+ Punkt</button>
             <button type="button" data-tool="neg" disabled>- Punkt</button>
-            <button type="button" id="btn-clear-prompts" disabled>Leeren</button>
+            <button type="button" data-tool="brush_add" disabled>Pinsel +</button>
+            <button type="button" data-tool="brush_erase" disabled>Radierer −</button>
             <button type="button" id="tool-vector" disabled>Pfad</button>
+          </div>
+          <div id="brush-controls" hidden>
+            <label><span class="row"><span>Pinselgröße (px)</span><span id="brush-size-val" class="mono">24</span></span>
+              <input id="brush-size" type="range" min="4" max="120" step="2" value="24" />
+            </label>
           </div>
           <div class="tool-row">
             <button type="button" id="btn-undo-point" disabled>Punkt zurück</button>
             <button type="button" id="btn-clear-box" disabled>Rahmen löschen</button>
+            <button type="button" id="btn-clear-prompts" disabled>Leeren</button>
           </div>
+          <button type="button" id="btn-invert-mask" class="btn-block" disabled>Auswahl umkehren</button>
           <div id="vector-controls" hidden>
             <div class="tool-row">
               <button type="button" id="btn-vector-add-path" disabled>+ Neuer Pfad</button>
@@ -686,7 +699,7 @@
             <p class="control-help">Klick: Punkt setzen · Ziehen: verschieben · Klick auf Kante: einfügen · Rechtsklick: löschen · Doppelklick: rund/spitz.</p>
           </div>
           <label class="row-inline"><span>Markierungsfarbe</span><select id="mask-tint-color"><option value="green">Grün</option><option value="magenta">Magenta</option></select></label>
-          <label class="row-inline"><span>Ansicht</span><select id="mask-view-mode"><option value="both">Fläche + Kontur</option><option value="fill">Nur Fläche</option><option value="contour">Nur Kontur</option></select></label>
+          <label class="row-inline"><span>Ansicht</span><select id="mask-view-mode"><option value="both">Fläche + Kontur</option><option value="cutout_dark">Freigestellt (Hintergrund dunkel)</option><option value="fill">Nur Fläche</option><option value="contour">Nur Kontur</option></select></label>
           <label><span class="row"><span>Maske anpassen (px)</span><span id="mask-morph-val" class="mono">0</span></span>
             <input id="mask-morph" type="range" min="-15" max="15" step="1" value="0" disabled />
           </label>
@@ -951,7 +964,11 @@
         <canvas id="stage"></canvas>
         <canvas id="select-overlay" class="hidden"></canvas>
         <div id="select-floating-bar" class="stage-floating-bar hidden">
-          <button type="button" id="btn-select-done" class="primary">Fertig · Zurück zur 3D-Vorschau</button>
+          <button type="button" id="btn-sel-zoom-out" title="Rauszoomen">−</button>
+          <button type="button" id="btn-sel-zoom-reset" title="Einpassen">100 %</button>
+          <button type="button" id="btn-sel-zoom-in" title="Hineinzoomen">+</button>
+          <button type="button" id="btn-select-done-inpaint" class="primary">Fertig &amp; Hintergrund füllen</button>
+          <button type="button" id="btn-select-done">Schließen</button>
         </div>
         <div id="stage-cam-bar" class="stage-cam-bar" aria-label="Kamera-Steuerung">
           <button type="button" id="btn-cam-zoom-in" title="Heranzoomen">+</button>
