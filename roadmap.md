@@ -259,7 +259,7 @@ Ziel: Bestehenden Kern-Stack (`DA3MONO-LARGE` + `SAM 2.1` + `LaMa`) gezielt auf 
 
 ---
 
-## 🟡 Phase 8: UI/UX-Feinschliff, Workflow-Reihenfolge & Vorlagen-System (Priorität: Hoch · 8.1+8.2 in `468b645`)
+## ✅ Phase 8: UI/UX-Feinschliff, Workflow-Reihenfolge & Vorlagen-System (Priorität: Hoch · 8.1+8.2 in `468b645`, 8.3+8.4 umgesetzt)
 
 Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsmitarbeitenden anpassen – Vorlagen und Bildformat zuerst, kompakterer Kopfbereich, weniger Slider-Ballast und stärkere, in sich stimmige Effekt-Vorlagen.
 
@@ -291,7 +291,7 @@ Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsm
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Alle Vorlagen auf Demo-Urkunde und echtem 3D-Foto durchklicken -> sauberer Look-Reset, dynamischer Ausschnitt-Fokus, spürbarer Dolly-Zoom- und Parallax-Effekt.
 
-### ⬜ 8.3 Tab 2 & Tab 3 aufräumen (Kamera-Paare, Experten-Slider, Zeitleiste)
+### ✅ 8.3 Tab 2 & Tab 3 aufräumen (Kamera-Paare, Experten-Slider, Zeitleiste)
 - **Maßnahme:**
   - Kamera-Block in Tab 2 paarweise gliedern (**Start:** `Ansehen` / `Übernehmen`; **Ende:** `Ansehen` / `Übernehmen`; darunter `Tauschen` / `Zurücksetzen`).
   - `X/Y/Breite/Höhe` (Dokument) und `Randschutz / Vordergrund betonen / Hintergrundtiefe` (3D) in zugeklappte `<details>`-Blöcke verschieben.
@@ -299,7 +299,7 @@ Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsm
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Durchlauf Tab 1–4 ohne überlange Scroll-Wege; `node --check web/app.js`.
 
-### ⬜ 8.4 Auswahl-Modus-Feinschliff & eigene Vorlagen speichern
+### ✅ 8.4 Auswahl-Modus-Feinschliff & eigene Vorlagen speichern
 - **Maßnahme:**
   - `Rückgängig`-Button direkt in `#select-floating-bar` auf der Bühne aufnehmen; Transportleiste unten im Auswahl-Modus visuell dimmen/sperren.
   - Optional: *Eigene Vorlage speichern / löschen* (über `localStorage` oder `config/presets.json`), damit Teams wiederkehrende Ausstellungs-Stile mit 1 Klick anwenden können.
@@ -308,11 +308,11 @@ Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsm
 
 ---
 
-## ⬜ Phase 9: Historische Briefe & Dokument-Animationen (Perspektive · Priorität: Mittel–Niedrig)
+## ✅ Phase 9: Historische Briefe & Dokument-Animationen (Perspektive · Priorität: Mittel–Niedrig)
 
 Ziel: Den Dokument-Modus um 100 % originalgetreue, offline-fähige Brief- und Text-Animationen erweitern – ohne generative Halluzinationen, lauffähig auf `museum` und `workstation`.
 
-### ⬜ 9.1 Tinte-/Papier-Trennung & Zeitkarte (`handwriting_worker.py`)
+### ✅ 9.1 Tinte-/Papier-Trennung & Zeitkarte (`handwriting_worker.py`)
 - **Maßnahme:**
   1. Schlanken Offline-Worker `app/workers/handwriting_worker.py` (OpenCV/NumPy, 0 MB VRAM, optional `LaMa`/`MAT` bei starken Flecken/Falten) erstellen: trennt Tinte vom Papier (`ink_mask.png`), erzeugt authentisches leeres Originalpapier (`paper_clean.png`) und berechnet eine Graustufen-Zeitkarte (`reveal_map.png`) für zeilen- und wortweisen Schreibfluss (mit schrägem Schreibwinkel, optional auf einen gewählten Absatz/Ausschnitt begrenzt).
   2. API-Endpunkt `POST /api/projects/{id}/handwriting` (Parameter: `roi`, `sensitivity`, `angle`) ergänzt die relativen Asset-Pfade in `project.json`; Korrekturen bei durchscheinender Rückseitenschrift (Bleed-through) nutzen den Masken-Pinsel aus Phase 6.2.
@@ -321,21 +321,21 @@ Ziel: Den Dokument-Modus um 100 % originalgetreue, offline-fähige Brief- und Te
   - Schritt B: `app/main.py`
 - **Verifikation:** CLI-Test auf historischem Brief-Scan -> `paper_clean.png` ohne Textartefakte, `reveal_map.png` steigt zeilenweise sauber an.
 
-### ⬜ 9.2 „Brief entsteht“-Shader, Vorlage & Schreib-Kamera
+### ✅ 9.2 „Brief entsteht“-Shader, Vorlage & Schreib-Kamera
 - **Maßnahme:**
   - Dokument-Shader in `web/app.js` um `uPaperClean`, `uRevealMap` und `uRevealProgress` (aus Timeline `t = 0..1`) erweitern – inkl. organischer Papierfaser-Kante, dezentem „feuchte Tinte“-Effekt an der Schreibfront und optionaler Kamera-Verfolgung entlang der Schreibposition.
   - Neue Dokument-Vorlage **„Brief entsteht“** sowie kompakte Regler (*Tinten-Empfindlichkeit*, *Kanten-Weichheit*, *optional Pfad-Reihenfolge für Unterschriften*) im UI ergänzen.
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Demo-Brief animiert zeilenweise im Browser und im MP4-Export ohne Flackern; Rückkehr zu regulären Dokument-Vorlagen setzt Reveal sauber zurück.
 
-### ⬜ 9.3 Animiertes Hervorheben einzelner Zeilen, Worte & Passagen
+### ✅ 9.3 Animiertes Hervorheben einzelner Zeilen, Worte & Passagen
 - **Maßnahme:**
   - Animierte Dokument-Annotationen (Feder-Unterstreichung, Einkreisung, halbtransparenter Textmarker-Strich) entlang von Vektorpfaden (`web/vector-paths.js`) oder per Zeilen-/Wort-Auswahl einführen.
   - Zeitfenster (`start_t` / `end_t`), Stil (Tinte, Rotstift, Marker) und Stärke in `project.json` speichern und im Dokument-Overlay sowie Export synchron zur Timeline rendern.
 - **Betroffene Dateien:** `web/vector-paths.js`, `web/app.js` (sowie `web/index.html` für kompakte Stil-Auswahl)
 - **Verifikation:** Zeile unterstreichen und Wort einkreisen -> Animation läuft synchron im Scrub-Slider und im Export; Projekt nach Reload vollständig wiederhergestellt.
 
-### ⬜ 9.4 Optional: 3D-Papier-Animation („Brief faltet sich auf“)
+### ✅ 9.4 Optional: 3D-Papier-Animation („Brief faltet sich auf“)
 - **Maßnahme:**
   - Segmentiertes 3D-Brief-Mesh in Three.js (z. B. dreifach gefalteter Brief) mit animierten Faltwinkeln entlang `t`, weichen Knick-Schatten und optionaler Rückseiten-Textur (Papier / Wachssiegel) als eigenständige Dokument-Vorlage.
 - **Betroffene Dateien:** `web/app.js`, `web/index.html`

@@ -102,8 +102,19 @@
       margin: 1px 0 4px 0;
     }
     .tab-bar { display: flex; gap: 4px; flex-wrap: wrap; }
-    .tab-btn { flex: 1 1 auto; white-space: nowrap; padding: 6px 4px; }
+    .tab-btn { flex: 1 1 auto; white-space: nowrap; padding: 6px 3px; font-size: 12px; }
     .tab-btn.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .cam-pair-row {
+      display: grid;
+      grid-template-columns: 48px 1fr 1fr;
+      align-items: center;
+      gap: 6px;
+    }
+    .cam-pair-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
     .sidebar-topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .sidebar-topbar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
     .stage-info-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: #14181e; font-size: 12px; color: var(--muted); }
@@ -126,6 +137,13 @@
     .preset-card-title { font-size: 13px; font-weight: 600; color: var(--text); }
     .preset-card.is-active .preset-card-title { color: var(--accent); }
     .preset-card-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; font-weight: 400; }
+    .custom-presets-wrap { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+    .custom-presets-heading { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .preset-custom-row { display: flex; align-items: stretch; gap: 4px; }
+    .preset-custom-row .preset-card { flex: 1 1 auto; min-width: 0; }
+    .preset-custom-del { flex: 0 0 auto; padding: 0 9px; font-size: 13px; color: var(--muted); }
+    .preset-custom-del:hover { border-color: var(--danger); color: var(--danger); }
+    .custom-preset-save-row { display: flex; flex-direction: column; gap: 6px; }
     .tab-panel { display: flex; flex-direction: column; gap: 14px; }
     .btn-block { width: 100%; }
     .dimmed { opacity: 0.55; }
@@ -265,6 +283,23 @@
       cursor: grab;
     }
     #stage:active { cursor: grabbing; }
+    #stage.is-ann-draw, #stage.is-ann-draw:active { cursor: crosshair; }
+    .ann-time-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .ann-list { display: flex; flex-direction: column; gap: 5px; }
+    .ann-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: #14181e;
+      font-size: 12px;
+    }
+    .ann-item-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+    .ann-item button { padding: 2px 7px; font-size: 12px; color: var(--muted); }
+    .ann-item button:hover { border-color: var(--danger); color: var(--danger); }
     #select-overlay {
       position: absolute;
       inset: 0;
@@ -436,8 +471,26 @@
       display: flex;
       align-items: center;
       gap: 10px;
+      transition: opacity 0.15s ease;
+    }
+    .transport.is-locked {
+      opacity: 0.38;
+      pointer-events: none;
     }
     #scrub { flex: 1; }
+    .scrub-end-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      font-size: 11.5px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .scrub-end-btn:hover {
+      color: var(--accent);
+      border-color: var(--border);
+    }
     .mono { font-variant-numeric: tabular-nums; color: var(--text); font-size: 12px; }
     .status-line { font-size: 12px; color: var(--muted); line-height: 1.45; word-break: break-word; }
     .status-line.ok { color: var(--success); }
@@ -585,7 +638,7 @@
       <nav class="tab-bar">
         <button type="button" class="tab-btn active" data-tab="source">1. Quelle</button>
         <button type="button" class="tab-btn" data-tab="focus">2. Fokus</button>
-        <button type="button" class="tab-btn" data-tab="look">3. Look</button>
+        <button type="button" class="tab-btn" data-tab="look">3. Look &amp; Timing</button>
         <button type="button" class="tab-btn" data-tab="export">4. Export</button>
       </nav>
 
@@ -668,6 +721,14 @@
             <span class="preset-card-title">Ausschnitt-Fokus</span>
             <span class="preset-card-desc">Hebt deinen gewählten Fokus-Rahmen schwebend hervor – ideal für Siegel, Stempel &amp; Unterschriften.</span>
           </button>
+          <button type="button" class="preset-card" data-preset="letter_reveal">
+            <span class="preset-card-title">Brief entsteht (Schreib-Animation)</span>
+            <span class="preset-card-desc">Tinte erscheint zeilenweise auf dem Originalpapier – ideal für historische Briefe &amp; Handschriften.</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="letter_unfold">
+            <span class="preset-card-title">Brief faltet sich auf (3D-Papier)</span>
+            <span class="preset-card-desc">Dreifach gefalteter Brief mit Wachssiegel öffnet sich räumlich mit weichen Knick-Schatten.</span>
+          </button>
         </div>
         <div id="presets-photo" class="preset-list hidden">
           <button type="button" class="preset-card" data-preset="pushin">
@@ -686,6 +747,18 @@
             <span class="preset-card-title">Lebendes Bild (Kiosk-Loop)</span>
             <span class="preset-card-desc">Ganz sanftes Pendeln &amp; Atmen – ideal für Endlosschleifen auf Ausstellungsmonitoren.</span>
           </button>
+        </div>
+        <div id="custom-presets-wrap" class="custom-presets-wrap hidden">
+          <div class="custom-presets-heading">Eigene Vorlagen</div>
+          <div id="presets-custom" class="preset-list"></div>
+        </div>
+        <div class="custom-preset-save-row">
+          <button type="button" id="btn-save-custom-preset" class="btn-block">+ Aktuellen Stil als eigene Vorlage speichern</button>
+          <div id="save-custom-preset-row" class="inline-confirm hidden">
+            <input id="custom-preset-name-input" type="text" placeholder="Name, z. B. Ausstellung 1848" maxlength="48" />
+            <button type="button" id="btn-custom-preset-confirm" class="primary">Speichern</button>
+            <button type="button" id="btn-custom-preset-cancel">Abbrechen</button>
+          </div>
         </div>
       </fieldset>
 
@@ -824,18 +897,6 @@
           <input id="highlight-always" type="checkbox" />
           Highlight/Abdunklung ab Start zeigen
         </label>
-        <label><span class="row"><span>X</span><span id="val-cx" class="mono"></span></span>
-          <input id="cut-x" type="range" min="0.02" max="0.90" step="0.01" value="0.62" />
-        </label>
-        <label><span class="row"><span>Y (oben = 0)</span><span id="val-cy" class="mono"></span></span>
-          <input id="cut-y" type="range" min="0.02" max="0.90" step="0.01" value="0.58" />
-        </label>
-        <label><span class="row"><span>Breite</span><span id="val-cw" class="mono"></span></span>
-          <input id="cut-w" type="range" min="0.08" max="0.65" step="0.01" value="0.30" />
-        </label>
-        <label><span class="row"><span>Höhe</span><span id="val-ch" class="mono"></span></span>
-          <input id="cut-h" type="range" min="0.08" max="0.65" step="0.01" value="0.30" />
-        </label>
         <label><span class="row"><span>Abheben (Z)</span><span id="val-lift" class="mono"></span></span>
           <input id="cut-lift" type="range" min="0.00" max="0.22" step="0.005" value="0.09" />
         </label>
@@ -843,6 +904,110 @@
           <input id="dim-strength" type="range" min="0.00" max="0.80" step="0.02" value="0.46" />
         </label>
         <p class="control-help">Das Umfeld wird abgedunkelt, damit der herausgehobene Ausschnitt sichtbar bleibt.</p>
+        <details id="doc-position-details">
+          <summary>Position &amp; Größe (Feinwerte)</summary>
+          <label><span class="row"><span>X</span><span id="val-cx" class="mono"></span></span>
+            <input id="cut-x" type="range" min="0.02" max="0.90" step="0.01" value="0.62" />
+          </label>
+          <label><span class="row"><span>Y (oben = 0)</span><span id="val-cy" class="mono"></span></span>
+            <input id="cut-y" type="range" min="0.02" max="0.90" step="0.01" value="0.58" />
+          </label>
+          <label><span class="row"><span>Breite</span><span id="val-cw" class="mono"></span></span>
+            <input id="cut-w" type="range" min="0.08" max="0.65" step="0.01" value="0.30" />
+          </label>
+          <label><span class="row"><span>Höhe</span><span id="val-ch" class="mono"></span></span>
+            <input id="cut-h" type="range" min="0.08" max="0.65" step="0.01" value="0.30" />
+          </label>
+        </details>
+      </fieldset>
+
+      <fieldset id="panel-handwriting">
+        <legend>Brief entsteht (Schreib-Animation)</legend>
+        <label class="row-inline">
+          <input id="hw-enabled" type="checkbox" />
+          Tinte zeilenweise erscheinen lassen
+        </label>
+        <button type="button" id="btn-run-handwriting" class="btn-block">Tinte &amp; Papier analysieren</button>
+        <div id="hw-status" class="status-line"></div>
+        <label><span class="row"><span>Tinten-Empfindlichkeit</span><span id="val-hw-sens" class="mono">50 %</span></span>
+          <input id="hw-sensitivity" type="range" min="0.10" max="0.95" step="0.05" value="0.50" />
+        </label>
+        <label><span class="row"><span>Kanten-Weichheit</span><span id="val-hw-soft" class="mono">25 %</span></span>
+          <input id="hw-softness" type="range" min="0.005" max="0.080" step="0.005" value="0.025" />
+        </label>
+        <label class="row-inline">
+          <input id="hw-follow-cam" type="checkbox" checked />
+          Schreib-Kamera (folgt der Schreibposition)
+        </label>
+        <details id="hw-advanced-details">
+          <summary>Schreibwinkel &amp; Ausschnitt</summary>
+          <label><span class="row"><span>Schreibwinkel (°)</span><span id="val-hw-angle" class="mono">15°</span></span>
+            <input id="hw-angle" type="range" min="-35" max="35" step="1" value="15" />
+          </label>
+          <label class="row-inline">
+            <input id="hw-use-cutout-roi" type="checkbox" />
+            Nur im Fokus-Rahmen (Absatz / Unterschrift)
+          </label>
+          <label class="row-inline">
+            <input id="hw-use-mask-override" type="checkbox" />
+            Manuelle Maske nutzen (Bleed-through-Korrektur)
+          </label>
+          <p class="control-help">Nach Änderungen an Empfindlichkeit, Winkel oder Ausschnitt erneut „Tinte &amp; Papier analysieren“ klicken.</p>
+        </details>
+      </fieldset>
+
+      <fieldset id="panel-annotations">
+        <legend>Hervorhebungen (Zeilen &amp; Worte)</legend>
+        <div class="btn-grid">
+          <label>
+            Form
+            <select id="ann-kind">
+              <option value="underline">Unterstreichung</option>
+              <option value="circle">Einkreisung</option>
+              <option value="marker">Textmarker</option>
+            </select>
+          </label>
+          <label>
+            Stil
+            <select id="ann-style">
+              <option value="ink">Tinte</option>
+              <option value="red_pencil">Rotstift</option>
+              <option value="marker">Marker (Gelb)</option>
+            </select>
+          </label>
+        </div>
+        <label><span class="row"><span>Stärke</span><span id="val-ann-thick" class="mono">100 %</span></span>
+          <input id="ann-thickness" type="range" min="0.5" max="2.5" step="0.1" value="1.0" />
+        </label>
+        <div class="ann-time-row">
+          <label>
+            Start (0–0.95)
+            <input id="ann-start-t" type="number" min="0" max="0.95" step="0.05" value="0.15" />
+          </label>
+          <label>
+            Ende (0.05–1)
+            <input id="ann-end-t" type="number" min="0.05" max="1" step="0.05" value="0.55" />
+          </label>
+        </div>
+        <div class="btn-grid">
+          <button type="button" id="btn-ann-draw">✎ Auf Dokument zeichnen</button>
+          <button type="button" id="btn-ann-from-cutout" title="Legt die Hervorhebung direkt an der Position des Fokus-Rahmens an">+ Vom Fokus-Rahmen</button>
+        </div>
+        <div id="ann-status" class="status-line"></div>
+        <div id="ann-list" class="ann-list"></div>
+        <button type="button" id="btn-ann-clear" class="danger-outline btn-block hidden">Alle Hervorhebungen entfernen</button>
+      </fieldset>
+
+      <fieldset id="panel-paperfold">
+        <legend>3D-Papier-Faltung</legend>
+        <label class="row-inline">
+          <input id="fold-enabled" type="checkbox" />
+          Brief dreifach gefaltet auffalten
+        </label>
+        <label class="row-inline">
+          <input id="fold-seal" type="checkbox" checked />
+          Wachssiegel auf der Rückseite zeigen
+        </label>
       </fieldset>
 
       <fieldset id="panel-parallax" class="hidden">
@@ -850,39 +1015,46 @@
         <label><span class="row"><span>3D-Bewegungsstärke</span><span id="val-px" class="mono"></span></span>
           <input id="parallax-strength" type="range" min="0.00" max="0.22" step="0.005" value="0.065" />
         </label>
-        <label><span class="row"><span>Randschutz</span><span id="val-eg" class="mono"></span></span>
-          <input id="edge-guard" type="range" min="0.01" max="0.16" step="0.005" value="0.06" />
-        </label>
-        <label><span class="row"><span>Vordergrund betonen</span><span id="val-dc" class="mono"></span></span>
-          <input id="depth-curve" type="range" min="0.00" max="1.00" step="0.05" value="0.00" />
-        </label>
         <label class="row-inline" style="margin-top: 4px;">
           <input id="layer-split-enabled" type="checkbox" checked /> Vordergrund als eigene Ebene abheben
         </label>
         <label><span class="row"><span>Abstand nach vorn</span><span id="val-fglift" class="mono"></span></span>
           <input id="fg-lift" type="range" min="0.00" max="0.15" step="0.005" value="0.02" />
         </label>
-        <label><span class="row"><span>Hintergrundtiefe (hinter dem Motiv)</span><span id="val-bgfill" class="mono"></span></span>
-          <input id="bg-fill-depth" type="range" min="0.00" max="1.00" step="0.02" value="0.12" />
-        </label>
+        <details id="parallax-advanced-details">
+          <summary>Feineinstellung (Rand, Tiefe, Hintergrund)</summary>
+          <label><span class="row"><span>Randschutz</span><span id="val-eg" class="mono"></span></span>
+            <input id="edge-guard" type="range" min="0.01" max="0.16" step="0.005" value="0.06" />
+          </label>
+          <label><span class="row"><span>Vordergrund betonen</span><span id="val-dc" class="mono"></span></span>
+            <input id="depth-curve" type="range" min="0.00" max="1.00" step="0.05" value="0.00" />
+          </label>
+          <label><span class="row"><span>Hintergrundtiefe (hinter dem Motiv)</span><span id="val-bgfill" class="mono"></span></span>
+            <input id="bg-fill-depth" type="range" min="0.00" max="1.00" step="0.02" value="0.12" />
+          </label>
+        </details>
       </fieldset>
 
         <fieldset>
           <legend>Kamera</legend>
-          <div class="btn-grid">
-            <button type="button" id="btn-view-start">Start ansehen</button>
-            <button type="button" id="btn-view-end">Ende ansehen</button>
-            <button type="button" id="btn-reset-view">Ansicht zurücksetzen</button>
-            <button type="button" id="btn-swap-keyframes" title="Start- und End-Ansicht gegeneinander tauschen">Start ↔ Ende tauschen</button>
+          <div class="cam-pair-row">
+            <span class="cam-pair-label">Start</span>
+            <button type="button" id="btn-view-start">Ansehen</button>
+            <button type="button" id="btn-set-start">Übernehmen</button>
+          </div>
+          <div class="cam-pair-row">
+            <span class="cam-pair-label">Ende</span>
+            <button type="button" id="btn-view-end">Ansehen</button>
+            <button type="button" id="btn-set-end">Übernehmen</button>
           </div>
           <div class="btn-grid">
-            <button type="button" id="btn-set-start">Start übernehmen</button>
-            <button type="button" id="btn-set-end">Ende übernehmen</button>
+            <button type="button" id="btn-swap-keyframes" title="Start- und End-Ansicht gegeneinander tauschen">Tauschen</button>
+            <button type="button" id="btn-reset-view">Zurücksetzen</button>
           </div>
-          <p class="control-help">Im Bild ziehen verschiebt die Ansicht, Mausrad zoomt. „Start/Ende übernehmen“ merkt sich die aktuelle Ansicht als Fahrplan-Punkt.</p>
+          <p class="control-help">Im Bild ziehen verschiebt die Ansicht, Mausrad zoomt. „Übernehmen“ merkt sich die aktuelle Ansicht als Start- oder End-Punkt.</p>
           <div id="cam-status" class="status-line"></div>
         </fieldset>
-        <button type="button" class="primary btn-block" data-goto-tab="look">Weiter zu 3. Look →</button>
+        <button type="button" class="primary btn-block" data-goto-tab="look">Weiter zu 3. Look &amp; Timing →</button>
       </section>
 
       <section id="tab-look" class="tab-panel hidden">
@@ -906,12 +1078,9 @@
           </label>
           <p class="control-help">Ganz leichte Kamera-Bewegung, als würde jemand filmen.</p>
         </fieldset>
-        <button type="button" class="primary btn-block" data-goto-tab="export">Weiter zu 4. Export →</button>
-      </section>
 
-      <section id="tab-export" class="tab-panel hidden">
         <fieldset>
-          <legend>Video-Export</legend>
+          <legend>Timing &amp; Schleife</legend>
           <label class="row">
             <span>Dauer (Sek.)</span>
             <input id="duration" type="number" min="1" max="30" step="0.5" value="6" style="width: 72px;" />
@@ -946,6 +1115,13 @@
             </div>
             <p id="export-loop-summary" class="control-help"></p>
           </div>
+        </fieldset>
+        <button type="button" class="primary btn-block" data-goto-tab="export">Weiter zu 4. Export →</button>
+      </section>
+
+      <section id="tab-export" class="tab-panel hidden">
+        <fieldset>
+          <legend>Video-Export</legend>
           <label>
             Auflösung
             <select id="export-resolution">
@@ -1002,15 +1178,12 @@
           </div>
         </fieldset>
 
-        <fieldset>
-          <legend>Projekt speichern</legend>
-          <button type="button" id="btn-save-project" class="btn-block" disabled>Änderungen speichern</button>
-          <details>
-            <summary>Erweitert / Sicherungskopie</summary>
-            <button type="button" id="btn-export-json" class="btn-block">Einstellungen als Datei laden (project.json)</button>
-            <p class="control-help">Speichert alle Einstellungen als Backup-Datei auf dem Rechner – funktioniert auch ohne Server.</p>
-          </details>
-        </fieldset>
+        <details id="project-backup-details">
+          <summary>Projekt sichern &amp; Backup (project.json)</summary>
+          <button type="button" id="btn-save-project" class="btn-block" disabled>Änderungen auf Server speichern</button>
+          <button type="button" id="btn-export-json" class="btn-block">Einstellungen als Datei laden (project.json)</button>
+          <p class="control-help">Speichert alle Einstellungen als Backup-Datei auf dem Rechner – funktioniert auch ohne Server.</p>
+        </details>
       </section>
     </aside>
 
@@ -1019,6 +1192,7 @@
         <canvas id="stage"></canvas>
         <canvas id="select-overlay" class="hidden"></canvas>
         <div id="select-floating-bar" class="stage-floating-bar hidden">
+          <button type="button" id="btn-sel-undo" title="Letzten Punkt rückgängig machen" disabled>↶ Rückgängig</button>
           <button type="button" id="btn-sel-zoom-out" title="Rauszoomen">−</button>
           <button type="button" id="btn-sel-zoom-reset" title="Einpassen">100 %</button>
           <button type="button" id="btn-sel-zoom-in" title="Hineinzoomen">+</button>
@@ -1044,12 +1218,14 @@
         <div id="vendor-error"></div>
         <div id="toast-container" aria-live="polite" aria-atomic="true"></div>
       </div>
-      <div class="transport">
+      <div id="transport-bar" class="transport">
         <button type="button" id="btn-play" class="primary">Play</button>
         <label class="row-inline" style="font-size: 12px; color: var(--muted);">
           <input id="loop" type="checkbox" checked /> Loop
         </label>
+        <button type="button" id="btn-scrub-start" class="scrub-end-btn" title="Zum Start (0 %) springen">Start</button>
         <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" />
+        <button type="button" id="btn-scrub-end" class="scrub-end-btn" title="Zum Ende (100 %) springen">Ende</button>
         <span id="time-readout" class="mono">0.0 / 6.0 s</span>
       </div>
     </main>

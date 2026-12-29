@@ -790,4 +790,188 @@ export function createVectorPathsController(deps = {}) {
   };
 }
 
+// ---------- Animierte Dokument-Annotationen (Phase 9.3) ----------
+
+export const ANNOTATION_KINDS = {
+  underline: { label: 'Unterstreichung' },
+  circle: { label: 'Einkreisung' },
+  marker: { label: 'Textmarker' },
+};
+
+export const ANNOTATION_STYLES = {
+  ink: { label: 'Tinte', color: 'rgba(34, 24, 16, 0.88)', widthPx: 4.5 },
+  red_pencil: { label: 'Rotstift', color: 'rgba(186, 42, 34, 0.86)', widthPx: 5.5 },
+  marker: { label: 'Marker', color: 'rgba(242, 206, 72, 0.42)', widthPx: 22.0 },
+};
+
+function _hashSeed(str) {
+  let h = 2166136261;
+  const s = String(str || 'ann');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967295;
+}
+
+export function normalizeAnnotation(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = ANNOTATION_KINDS[raw.kind] ? raw.kind : 'underline';
+  const style = ANNOTATION_STYLES[raw.style] ? raw.style : (kind === 'marker' ? 'marker' : 'ink');
+  const startT = Math.max(0, Math.min(0.95, Number(raw.start_t ?? 0.15) || 0));
+  const endT = Math.max(startT + 0.05, Math.min(1.0, Number(raw.end_t ?? 0.55) || 0.55));
+  const thickness = Math.max(0.4, Math.min(3.0, Number(raw.thickness ?? 1.0) || 1.0));
+  const pts = Array.isArray(raw.points)
+    ? raw.points
+      .filter((p) => p && typeof p.x === 'number' && typeof p.y === 'number')
+      .map((p) => ({ x: Math.max(0, Math.min(1, p.x)), y: Math.max(0, Math.min(1, p.y)) }))
+    : [];
+  if (pts.length < 2) return null;
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : ('ann_' + Date.now().toString(36)),
+    kind,
+    style,
+    thickness,
+    start_t: Number(startT.toFixed(3)),
+    end_t: Number(endT.toFixed(3)),
+    points: pts,
+  };
+}
+
+function _buildAnnotationPolyline(ann, w, h) {
+  const seed = _hashSeed(ann.id);
+  const pts = ann.points;
+  const out = [];
+
+  if (ann.kind === 'circle') {
+    const p0 = pts[0];
+    const p1 = pts[pts.length - 1];
+    const cx = ((p0.x + p1.x) * 0.5) * w;
+    const cy = ((p0.y + p1.y) * 0.5) * h;
+    const rx = Math.max(w * 0.018, Math.abs(p1.x - p0.x) * w * 0.54);
+    const ry = Math.max(h * 0.014, Math.abs(p1.y - p0.y) * h * 0.62);
+    const steps = 64;
+    const startAngle = -2.35 + (seed - 0.5) * 0.4;
+    const totalAngle = Math.PI * 2.09; // leichter natürlicher Überlapp
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      const a = startAngle + f * totalAngle;
+      const wobble = 1.0 + 0.035 * Math.sin(a * 3.0 + seed * 12.0) + 0.02 * Math.cos(a * 5.0 - seed * 7.0);
+      const spiral = 1.0 + (f - 0.5) * 0.04;
+      out.push({
+        x: cx + Math.cos(a) * rx * wobble * spiral,
+        y: cy + Math.sin(a) * ry * wobble * spiral,
+      });
+    }
+    return out;
+  }
+
+  // 'underline' oder 'marker': bei 2 Punkten leicht organisch unterteilen,
+  // bei >2 Punkten direkt entlang des Pfads samplen.
+  if (pts.length === 2) {
+    const x0 = pts[0].x * w;
+    const y0 = pts[0].y * h;
+    const x1 = pts[1].x * w;
+    const y1 = pts[1].y * h;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy);
+    const nx = len > 1e-3 ? -dy / len : 0;
+    const ny = len > 1e-3 ? dx / len : 1;
+    const steps = Math.max(12, Math.min(48, Math.round(len / 12)));
+    const amp = ann.kind === 'marker' ? 1.0 : Math.min(2.6, Math.max(0.8, len * 0.006));
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      const wave = Math.sin(f * Math.PI * (2.0 + seed * 2.0) + seed * 9.0) * amp * Math.sin(f * Math.PI);
+      out.push({
+        x: x0 + dx * f + nx * wave,
+        y: y0 + dy * f + ny * wave,
+      });
+    }
+    return out;
+  }
+
+  for (const p of pts) {
+    out.push({ x: p.x * w, y: p.y * h });
+  }
+  return out;
+}
+
+function _strokePartialPolyline(ctx, poly, frac) {
+  if (poly.length < 2 || frac <= 0) return;
+  const segLens = [];
+  let total = 0;
+  for (let i = 1; i < poly.length; i++) {
+    const d = Math.hypot(poly[i].x - poly[i - 1].x, poly[i].y - poly[i - 1].y);
+    segLens.push(d);
+    total += d;
+  }
+  if (total <= 1e-3) return;
+  const targetLen = total * Math.max(0, Math.min(1, frac));
+
+  ctx.beginPath();
+  ctx.moveTo(poly[0].x, poly[0].y);
+  let acc = 0;
+  for (let i = 0; i < segLens.length; i++) {
+    const seg = segLens[i];
+    if (acc + seg <= targetLen) {
+      ctx.lineTo(poly[i + 1].x, poly[i + 1].y);
+      acc += seg;
+    } else {
+      const rem = seg > 1e-6 ? (targetLen - acc) / seg : 0;
+      const x = poly[i].x + (poly[i + 1].x - poly[i].x) * rem;
+      const y = poly[i].y + (poly[i + 1].y - poly[i].y) * rem;
+      ctx.lineTo(x, y);
+      break;
+    }
+  }
+  ctx.stroke();
+}
+
+/**
+ * Rendert alle animierten Dokument-Annotationen deterministisch auf ein 2D-Canvas
+ * für den Zeitpunkt ``progress`` (0..1).
+ */
+export function renderAnnotationsToCanvas(ctx, width, height, annotations, progress, draftAnnotation = null) {
+  ctx.clearRect(0, 0, width, height);
+  const scale = Math.max(0.5, width / 1024);
+  const list = Array.isArray(annotations) ? annotations : [];
+
+  const drawOne = (ann, forceFull) => {
+    if (!ann || !Array.isArray(ann.points) || ann.points.length < 2) return;
+    let frac = 1.0;
+    if (!forceFull) {
+      const span = Math.max(0.01, (ann.end_t ?? 0.55) - (ann.start_t ?? 0.15));
+      const raw = (progress - (ann.start_t ?? 0.15)) / span;
+      if (raw <= 0) return;
+      const clamped = Math.max(0, Math.min(1, raw));
+      // Sanftes Ease-Out für natürlichen Feder-/Stiftzug
+      frac = 1 - Math.pow(1 - clamped, 2.2);
+    }
+    const styleMeta = ANNOTATION_STYLES[ann.style] || ANNOTATION_STYLES.ink;
+    const isMarker = ann.kind === 'marker' || ann.style === 'marker';
+    const baseW = isMarker ? Math.max(16, styleMeta.widthPx) : styleMeta.widthPx;
+    const poly = _buildAnnotationPolyline(ann, width, height);
+
+    ctx.save();
+    ctx.lineCap = isMarker ? 'butt' : 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = styleMeta.color;
+    ctx.lineWidth = Math.max(1.5, baseW * (ann.thickness || 1.0) * scale);
+    if (forceFull) {
+      ctx.globalAlpha = 0.72;
+      ctx.setLineDash([8 * scale, 5 * scale]);
+    }
+    _strokePartialPolyline(ctx, poly, frac);
+    ctx.restore();
+  };
+
+  for (const ann of list) {
+    drawOne(ann, false);
+  }
+  if (draftAnnotation) {
+    drawOne(draftAnnotation, true);
+  }
+}
+
 export default createVectorPathsController;

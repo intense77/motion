@@ -1,6 +1,12 @@
 // docu-motion – Offline-Stage (Three.js ES-Modul ohne externe Addons/CDNs)
 
-import { createVectorPathsController } from './vector-paths.js';
+import {
+  createVectorPathsController,
+  ANNOTATION_KINDS,
+  ANNOTATION_STYLES,
+  normalizeAnnotation,
+  renderAnnotationsToCanvas,
+} from './vector-paths.js';
 
 const errorBox = document.getElementById('vendor-error');
 
@@ -395,6 +401,12 @@ const MAIN_FRAG = `
   uniform float uGrainSize;
   uniform float uVignetteAmount;
   uniform float uTime;
+  uniform sampler2D uPaperClean;
+  uniform sampler2D uInkMask;
+  uniform sampler2D uRevealMap;
+  uniform float uRevealEnabled;
+  uniform float uRevealProgress;
+  uniform float uRevealSoftness;
   varying vec2 vUv;
 
   vec3 sampleBlur(vec2 uv, float r) {
@@ -424,6 +436,20 @@ const MAIN_FRAG = `
     float focusDist = length((vUv - uFocusUv) * vec2(uAspect, 1.0));
     float blurR = clamp(max(0.0, focusDist - uFocusRadius) * uDofAmount, 0.0, 0.012);
     vec3 col = sampleBlur(vUv, blurR);
+
+    // „Brief entsteht“-Reveal (Phase 9.2): organischer Faser-Rand + dezente feuchte Tinte
+    if (uRevealEnabled > 0.5) {
+      vec3 paperCol = texture2D(uPaperClean, vUv).rgb;
+      float inkAlpha = texture2D(uInkMask, vUv).r;
+      float revealT = texture2D(uRevealMap, vUv).r;
+      float soft = max(0.004, uRevealSoftness);
+      float fiber = (hash21(floor(vUv * vec2(420.0 * max(uAspect, 0.5), 420.0))) - 0.5) * soft * 0.55;
+      float revealed = 1.0 - smoothstep(uRevealProgress - soft, uRevealProgress + soft, revealT + fiber);
+      float wetBand = smoothstep(uRevealProgress - soft * 2.8, uRevealProgress - soft * 0.3, revealT)
+                    * (1.0 - smoothstep(uRevealProgress - soft * 0.3, uRevealProgress + soft * 0.6, revealT));
+      vec3 wetInkCol = col * (1.0 - 0.14 * wetBand * inkAlpha);
+      col = mix(paperCol, wetInkCol, clamp(inkAlpha * revealed, 0.0, 1.0));
+    }
 
     // Umfeld-Abdunklung außerhalb des Highlight-Rechtecks
     float insideX = smoothstep(uHighlightRect.x - 0.015, uHighlightRect.x, vUv.x)
@@ -578,12 +604,44 @@ async function boot() {
       start: { pos: [-0.06, 0.01, 1.54], target: [0.0, 0.0, 0.0], fov: 34 },
       end: { pos: [0.06, -0.01, 1.40], target: [0.0, 0.0, 0.0], fov: 33 },
     },
+    handwriting: {
+      enabled: false,
+      sensitivity: 0.5,
+      softness: 0.025,
+      angle: 15,
+      followCam: true,
+      useCutoutRoi: false,
+      useMaskOverride: false,
+    },
+    annotations: [],
+    paperFold: {
+      enabled: false,
+      showSeal: true,
+    },
   };
 
   let baseTex = null;
   let depthTex = null;
   let maskTex = null;
   let bgCleanTex = null;
+  let paperCleanTex = null;
+  let inkMaskTex = null;
+  let revealMapTex = null;
+  let revealTrack = [];
+  let annotationCanvas = null;
+  let annotationTex = null;
+  let annotationMesh = null;
+  let annotationsVersion = 0;
+  let lastAnnRenderKey = '';
+  let annDrawMode = false;
+  let annDraft = null;
+  let foldGroup = null;
+  let foldTopPivot = null;
+  let foldBotPivot = null;
+  let foldFrontMats = [];
+  let foldBackMats = [];
+  let paperBackPlainTex = null;
+  let paperBackSealTex = null;
   let mainMesh = null;
   let fgMesh = null;
   let cutoutMesh = null;
@@ -616,6 +674,12 @@ async function boot() {
       uGrainSize: { value: 1.5 },
       uVignetteAmount: { value: state.effects.vignetteAmount },
       uTime: { value: 0.0 },
+      uPaperClean: { value: null },
+      uInkMask: { value: null },
+      uRevealMap: { value: null },
+      uRevealEnabled: { value: 0.0 },
+      uRevealProgress: { value: 0.0 },
+      uRevealSoftness: { value: state.handwriting.softness },
     },
   });
 
@@ -683,6 +747,164 @@ async function boot() {
     bgCleanTex = newTex || null;
   }
 
+  function computeRevealTrackFromImages(revealImg, inkImg) {
+    revealTrack = [];
+    if (!revealImg || !inkImg) return;
+    const sw = 160;
+    const sh = Math.max(40, Math.round(sw / Math.max(0.25, state.aspect || 1.33)));
+    const rc = document.createElement('canvas');
+    rc.width = sw;
+    rc.height = sh;
+    const rctx = rc.getContext('2d');
+    rctx.drawImage(revealImg, 0, 0, sw, sh);
+    const rData = rctx.getImageData(0, 0, sw, sh).data;
+
+    const ic = document.createElement('canvas');
+    ic.width = sw;
+    ic.height = sh;
+    const ictx = ic.getContext('2d');
+    ictx.drawImage(inkImg, 0, 0, sw, sh);
+    const iData = ictx.getImageData(0, 0, sw, sh).data;
+
+    const bins = 32;
+    const sumX = new Float64Array(bins);
+    const sumY = new Float64Array(bins);
+    const sumW = new Float64Array(bins);
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const off = (y * sw + x) * 4;
+        const ink = iData[off] / 255.0;
+        if (ink < 0.25) continue;
+        const rv = rData[off] / 255.0;
+        const bi = Math.max(0, Math.min(bins - 1, Math.floor(rv * bins)));
+        sumX[bi] += (x / (sw - 1) - 0.5) * planeW * ink;
+        sumY[bi] += (0.5 - y / (sh - 1)) * planeH * ink;
+        sumW[bi] += ink;
+      }
+    }
+    const raw = [];
+    let last = { x: 0, y: 0 };
+    for (let i = 0; i < bins; i++) {
+      if (sumW[i] > 0.01) {
+        last = { x: sumX[i] / sumW[i], y: sumY[i] / sumW[i] };
+      }
+      raw.push({ ...last });
+    }
+    for (let i = bins - 2; i >= 0; i--) {
+      if (sumW[i] <= 0.01 && sumW[i + 1] > 0.01) {
+        raw[i] = { ...raw[i + 1] };
+      }
+    }
+    revealTrack = raw.map((pt, idx) => {
+      const prev = raw[Math.max(0, idx - 1)];
+      const next = raw[Math.min(bins - 1, idx + 1)];
+      return {
+        x: prev.x * 0.25 + pt.x * 0.5 + next.x * 0.25,
+        y: prev.y * 0.25 + pt.y * 0.5 + next.y * 0.25,
+      };
+    });
+  }
+
+  function setHandwritingTextures(newPaperTex, newInkTex, newRevealTex) {
+    if (paperCleanTex && paperCleanTex !== newPaperTex) paperCleanTex.dispose();
+    if (inkMaskTex && inkMaskTex !== newInkTex) inkMaskTex.dispose();
+    if (revealMapTex && revealMapTex !== newRevealTex) revealMapTex.dispose();
+    paperCleanTex = newPaperTex || null;
+    inkMaskTex = newInkTex || null;
+    revealMapTex = newRevealTex || null;
+    mainMat.uniforms.uPaperClean.value = paperCleanTex;
+    mainMat.uniforms.uInkMask.value = inkMaskTex;
+    mainMat.uniforms.uRevealMap.value = revealMapTex;
+    if (revealMapTex && inkMaskTex && revealMapTex.image && inkMaskTex.image) {
+      computeRevealTrackFromImages(revealMapTex.image, inkMaskTex.image);
+    } else {
+      revealTrack = [];
+    }
+  }
+
+  function buildDemoHandwritingTextures() {
+    if (!baseTex || !baseTex.image) return false;
+    const src = baseTex.image;
+    const w = src.naturalWidth || src.width || 1280;
+    const h = src.naturalHeight || src.height || 900;
+
+    const paperCanvas = document.createElement('canvas');
+    paperCanvas.width = w;
+    paperCanvas.height = h;
+    const pctx = paperCanvas.getContext('2d');
+    pctx.drawImage(src, 0, 0, w, h);
+    const bg = pctx.createRadialGradient(w * 0.5, h * 0.489, w * 0.094, w * 0.5, h * 0.5, w * 0.61);
+    bg.addColorStop(0, '#efe3c6');
+    bg.addColorStop(1, '#c9b489');
+    const rx0 = Math.round(w * 0.068);
+    const ry0 = Math.round(h * 0.255);
+    const rx1 = Math.round(w * 0.605);
+    const ry1 = Math.round(h * 0.875);
+    pctx.fillStyle = bg;
+    pctx.fillRect(rx0, ry0, rx1 - rx0, ry1 - ry0);
+
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = w;
+    srcCanvas.height = h;
+    const sctx = srcCanvas.getContext('2d');
+    sctx.drawImage(src, 0, 0, w, h);
+    const sData = sctx.getImageData(0, 0, w, h).data;
+    const pData = pctx.getImageData(0, 0, w, h).data;
+
+    const inkCanvas = document.createElement('canvas');
+    inkCanvas.width = w;
+    inkCanvas.height = h;
+    const ictx = inkCanvas.getContext('2d');
+    const inkImg = ictx.createImageData(w, h);
+
+    const revCanvas = document.createElement('canvas');
+    revCanvas.width = w;
+    revCanvas.height = h;
+    const rctx = revCanvas.getContext('2d');
+    const revImg = rctx.createImageData(w, h);
+
+    const numLines = 12;
+    const rowStep = (ry1 - ry0) / numLines;
+    const sens = state.handwriting.sensitivity || 0.5;
+    const thresh = 52 - sens * 34;
+
+    for (let y = 0; y < h; y++) {
+      const inY = y >= ry0 && y < ry1;
+      const lineIdx = inY ? Math.min(numLines - 1, Math.floor((y - ry0) / rowStep)) : 0;
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        if (inY && x >= rx0 && x < rx1) {
+          const lumS = 0.299 * sData[off] + 0.587 * sData[off + 1] + 0.114 * sData[off + 2];
+          const lumP = 0.299 * pData[off] + 0.587 * pData[off + 1] + 0.114 * pData[off + 2];
+          const diff = Math.max(0, lumP - lumS);
+          const alpha = diff >= thresh ? Math.min(255, Math.round(((diff - thresh * 0.5) / Math.max(12, thresh)) * 255)) : 0;
+          inkImg.data[off] = alpha;
+          inkImg.data[off + 1] = alpha;
+          inkImg.data[off + 2] = alpha;
+          inkImg.data[off + 3] = 255;
+
+          const uLine = (x - rx0) / Math.max(1, rx1 - rx0);
+          const tVal = (lineIdx + uLine) / numLines;
+          const rv = Math.max(10, Math.min(245, Math.round(10 + tVal * 235)));
+          revImg.data[off] = rv;
+          revImg.data[off + 1] = rv;
+          revImg.data[off + 2] = rv;
+          revImg.data[off + 3] = 255;
+        } else {
+          inkImg.data[off + 3] = 255;
+          revImg.data[off] = 245;
+          revImg.data[off + 1] = 245;
+          revImg.data[off + 2] = 245;
+          revImg.data[off + 3] = 255;
+        }
+      }
+    }
+    ictx.putImageData(inkImg, 0, 0);
+    rctx.putImageData(revImg, 0, 0);
+    setHandwritingTextures(makeCanvasTexture(paperCanvas), makeCanvasTexture(inkCanvas), makeCanvasTexture(revCanvas));
+    return true;
+  }
+
   function makeCanvasTexture(canvasEl) {
     const tex = new THREE.CanvasTexture(canvasEl);
     tex.minFilter = THREE.LinearFilter;
@@ -718,7 +940,223 @@ async function boot() {
     rebuildCutoutMeshes();
   }
 
+  function createPaperBackTexture(withSeal) {
+    const c = document.createElement('canvas');
+    c.width = 768;
+    c.height = 384;
+    const ctx = c.getContext('2d');
+    const bg = ctx.createRadialGradient(384, 192, 40, 384, 192, 420);
+    bg.addColorStop(0, '#e5d5b3');
+    bg.addColorStop(1, '#bfa67a');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, c.width, c.height);
+
+    // Feine Papierfasern
+    ctx.strokeStyle = 'rgba(92, 70, 40, 0.09)';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 95; i++) {
+      const y = (i * 4.1) % c.height;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(c.width, y + ((i % 3) - 1) * 3);
+      ctx.stroke();
+    }
+    // Dezenter Rand
+    ctx.strokeStyle = 'rgba(95, 73, 48, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(18, 18, c.width - 36, c.height - 36);
+
+    if (withSeal) {
+      const cx = c.width * 0.5;
+      const cy = c.height * 0.42;
+      // Weicher Schatten unter dem Wachssiegel
+      ctx.save();
+      ctx.fillStyle = 'rgba(42, 24, 12, 0.28)';
+      ctx.beginPath();
+      ctx.arc(cx + 4, cy + 5, 44, 0, Math.PI * 2);
+      ctx.fill();
+      // Organischer Wachsrand
+      const sealGrad = ctx.createRadialGradient(cx - 10, cy - 10, 6, cx, cy, 44);
+      sealGrad.addColorStop(0, '#b8322a');
+      sealGrad.addColorStop(0.7, '#841b16');
+      sealGrad.addColorStop(1, '#58100d');
+      ctx.fillStyle = sealGrad;
+      ctx.beginPath();
+      for (let i = 0; i <= 36; i++) {
+        const a = (i / 36) * Math.PI * 2;
+        const r = 40 + Math.sin(a * 5) * 2.4 + Math.cos(a * 7) * 1.6;
+        const x = cx + Math.cos(a) * r;
+        const y = cy + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fill();
+      // Geprägter Innenring + Emblem
+      ctx.strokeStyle = 'rgba(232, 165, 140, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 29, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(245, 208, 175, 0.65)';
+      ctx.font = 'bold 20px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('✦', cx, cy + 1);
+      ctx.restore();
+    }
+    return makeCanvasTexture(c);
+  }
+
+  const FOLD_PANEL_FRAG = `
+    uniform sampler2D uMap;
+    uniform float uVMin;
+    uniform float uVMax;
+    uniform float uShade;
+    uniform float uCreaseTop;
+    uniform float uCreaseBottom;
+    uniform float uFlipX;
+    uniform float uGrainAmount;
+    uniform float uGrainSize;
+    uniform float uVignetteAmount;
+    uniform float uTime;
+    varying vec2 vUv;
+
+    float hash21(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+
+    void main() {
+      vec2 uv = vec2(uFlipX > 0.5 ? 1.0 - vUv.x : vUv.x, mix(uVMin, uVMax, vUv.y));
+      vec3 col = texture2D(uMap, uv).rgb;
+      col *= uShade;
+      // Weicher Knick-Schatten an oberer / unterer Falzkante
+      float topShade = 1.0 - uCreaseTop * (1.0 - smoothstep(0.0, 0.22, 1.0 - vUv.y));
+      float botShade = 1.0 - uCreaseBottom * (1.0 - smoothstep(0.0, 0.22, vUv.y));
+      col *= topShade * botShade;
+
+      float vigDist = length((uv - 0.5) * vec2(1.05, 1.0));
+      col *= 1.0 - smoothstep(0.42, 0.96, vigDist) * uVignetteAmount;
+
+      vec2 grainCell = floor(gl_FragCoord.xy / max(uGrainSize, 1.0));
+      float seed = mod(floor(uTime * 12.0), 1024.0);
+      float grain = (hash21(grainCell + vec2(seed * 17.13, seed * 31.71)) - 0.5) * uGrainAmount;
+      col += grain;
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    }
+  `;
+
+  function makeFoldMat(tex, vMin, vMax, side, flipX) {
+    return new THREE.ShaderMaterial({
+      vertexShader: CUTOUT_VERT,
+      fragmentShader: FOLD_PANEL_FRAG,
+      side,
+      uniforms: {
+        uMap: { value: tex },
+        uVMin: { value: vMin },
+        uVMax: { value: vMax },
+        uShade: { value: 1.0 },
+        uCreaseTop: { value: 0.0 },
+        uCreaseBottom: { value: 0.0 },
+        uFlipX: { value: flipX ? 1.0 : 0.0 },
+        uGrainAmount: { value: state.effects.grainAmount },
+        uGrainSize: { value: 1.5 },
+        uVignetteAmount: { value: state.effects.vignetteAmount },
+        uTime: { value: 0.0 },
+      },
+    });
+  }
+
+  function rebuildFoldGroup() {
+    if (foldGroup) {
+      scene.remove(foldGroup);
+      foldGroup.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) obj.material.dispose();
+      });
+    }
+    if (!paperBackPlainTex) paperBackPlainTex = createPaperBackTexture(false);
+    if (!paperBackSealTex) paperBackSealTex = createPaperBackTexture(true);
+
+    foldGroup = new THREE.Group();
+    foldGroup.visible = false;
+    foldFrontMats = [];
+    foldBackMats = [];
+
+    const h3 = planeH / 3.0;
+    const makePanel = (vMin, vMax, offsetY, backTex) => {
+      const grp = new THREE.Group();
+      const geoF = new THREE.PlaneGeometry(planeW, h3);
+      const matF = makeFoldMat(baseTex, vMin, vMax, THREE.FrontSide, false);
+      const meshF = new THREE.Mesh(geoF, matF);
+      meshF.position.y = offsetY;
+      grp.add(meshF);
+      foldFrontMats.push(matF);
+
+      const geoB = new THREE.PlaneGeometry(planeW, h3);
+      const matB = makeFoldMat(backTex, 0.0, 1.0, THREE.BackSide, true);
+      const meshB = new THREE.Mesh(geoB, matB);
+      meshB.position.y = offsetY;
+      meshB.position.z = -0.0006;
+      grp.add(meshB);
+      foldBackMats.push(matB);
+      return grp;
+    };
+
+    // Mittelteil (v = 1/3..2/3), liegt flach auf z = 0
+    const midPanel = makePanel(1 / 3, 2 / 3, 0, paperBackPlainTex);
+    foldGroup.add(midPanel);
+
+    // Oberer Flügel (v = 2/3..1), Scharnier an y = +h3/2
+    foldTopPivot = new THREE.Group();
+    foldTopPivot.position.set(0, h3 * 0.5, 0.0015);
+    foldTopPivot.add(makePanel(2 / 3, 1.0, h3 * 0.5, paperBackPlainTex));
+    foldGroup.add(foldTopPivot);
+
+    // Unterer Flügel (v = 0..1/3), Scharnier an y = -h3/2 (klappt über den oberen Flügel)
+    foldBotPivot = new THREE.Group();
+    foldBotPivot.position.set(0, -h3 * 0.5, 0.0032);
+    foldBotPivot.add(makePanel(0.0, 1 / 3, -h3 * 0.5, state.paperFold.showSeal ? paperBackSealTex : paperBackPlainTex));
+    foldGroup.add(foldBotPivot);
+
+    scene.add(foldGroup);
+  }
+
   function rebuildCutoutMeshes() {
+    rebuildFoldGroup();
+    if (annotationMesh) {
+      scene.remove(annotationMesh);
+      annotationMesh.geometry.dispose();
+    }
+    if (annotationTex) {
+      annotationTex.dispose();
+      annotationTex = null;
+    }
+    const annW = 1024;
+    const annH = Math.max(256, Math.round(annW / Math.max(0.25, state.aspect || 1.33)));
+    annotationCanvas = document.createElement('canvas');
+    annotationCanvas.width = annW;
+    annotationCanvas.height = annH;
+    annotationTex = new THREE.CanvasTexture(annotationCanvas);
+    annotationTex.minFilter = THREE.LinearFilter;
+    annotationTex.magFilter = THREE.LinearFilter;
+    annotationTex.wrapS = THREE.ClampToEdgeWrapping;
+    annotationTex.wrapT = THREE.ClampToEdgeWrapping;
+    const annGeo = new THREE.PlaneGeometry(planeW, planeH);
+    const annMat = new THREE.MeshBasicMaterial({
+      map: annotationTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    annotationMesh = new THREE.Mesh(annGeo, annMat);
+    annotationMesh.position.set(0, 0, 0.002);
+    annotationMesh.renderOrder = 1;
+    annotationMesh.visible = false;
+    scene.add(annotationMesh);
+    lastAnnRenderKey = '';
+
     if (cutoutMesh) {
       scene.remove(cutoutMesh);
       cutoutMesh.geometry.dispose();
@@ -812,6 +1250,129 @@ async function boot() {
 
   let activePresetName = null;
 
+  const CUSTOM_PRESETS_KEY = 'docu-motion:custom-presets:v1';
+
+  function loadCustomPresets() {
+    try {
+      const raw = window.localStorage.getItem(CUSTOM_PRESETS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveCustomPresets(list) {
+    try {
+      window.localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(list));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function applyCustomPreset(preset) {
+    if (!preset) return;
+    if (preset.mode === 'document' || preset.mode === 'photo_parallax') {
+      state.mode = preset.mode;
+    }
+    if (preset.keyframes && preset.keyframes.start && preset.keyframes.end) {
+      const copyKf = (kf) => ({
+        pos: [Number(kf.pos[0]) || 0, Number(kf.pos[1]) || 0, Number(kf.pos[2]) || 1.5],
+        target: [Number(kf.target[0]) || 0, Number(kf.target[1]) || 0, Number(kf.target[2]) || 0],
+        fov: Number(kf.fov) || 34,
+      });
+      state.keyframes = {
+        start: copyKf(preset.keyframes.start),
+        end: copyKf(preset.keyframes.end),
+      };
+    }
+    if (preset.cutout) {
+      state.cutout.enabled = !!preset.cutout.enabled;
+      if (typeof preset.cutout.lift === 'number' && isFinite(preset.cutout.lift)) {
+        state.cutout.lift = preset.cutout.lift;
+      }
+    }
+    if (preset.effects && typeof preset.effects === 'object') {
+      Object.assign(state.effects, preset.effects);
+    }
+    if (typeof preset.duration === 'number' && isFinite(preset.duration) && preset.duration >= 1) {
+      state.duration = preset.duration;
+    }
+    const loopSel = el('export-loop-mode');
+    if (loopSel && preset.loopMode && ['none', 'pingpong', 'crossfade'].includes(preset.loopMode)) {
+      loopSel.value = preset.loopMode;
+      if (typeof updateExportLoopUi === 'function') updateExportLoopUi();
+    }
+    activePresetName = preset.id;
+    liveCam.manualOverride = false;
+    projectDirty = true;
+    updateDirtyUi();
+    syncUiFromState();
+    rebuildCutoutMeshes();
+    if (typeof setActionStatus === 'function') {
+      setActionStatus(`Eigene Vorlage „${preset.name}“ angewendet.`, 'ok');
+    }
+    if (typeof showToast === 'function') {
+      showToast(`Vorlage „${preset.name}“ angewendet.`, 'ok', 1800);
+    }
+  }
+
+  function renderCustomPresetsUi() {
+    const wrap = el('custom-presets-wrap');
+    const container = el('presets-custom');
+    if (!wrap || !container) return;
+    const all = loadCustomPresets();
+    const matching = all.filter((p) => (p.mode || 'photo_parallax') === state.mode);
+    container.textContent = '';
+    wrap.classList.toggle('hidden', matching.length === 0);
+    for (const preset of matching) {
+      const row = document.createElement('div');
+      row.className = 'preset-custom-row';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'preset-card' + (preset.id === activePresetName ? ' is-active' : '');
+      btn.dataset.customPreset = preset.id;
+
+      const title = document.createElement('span');
+      title.className = 'preset-card-title';
+      title.textContent = preset.name;
+      btn.appendChild(title);
+
+      const desc = document.createElement('span');
+      desc.className = 'preset-card-desc';
+      const durTxt = typeof preset.duration === 'number' ? `${preset.duration.toFixed(1)} s` : '6.0 s';
+      const loopTxt = preset.loopMode === 'pingpong' ? ' · Ping-Pong' : (preset.loopMode === 'crossfade' ? ' · Überblendung' : '');
+      desc.textContent = `Eigene Vorlage · ${durTxt}${loopTxt}`;
+      btn.appendChild(desc);
+
+      btn.addEventListener('click', () => applyCustomPreset(preset));
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'preset-custom-del';
+      delBtn.title = 'Eigene Vorlage löschen';
+      delBtn.setAttribute('aria-label', `Vorlage ${preset.name} löschen`);
+      delBtn.textContent = '×';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const next = loadCustomPresets().filter((p) => p.id !== preset.id);
+        saveCustomPresets(next);
+        if (activePresetName === preset.id) activePresetName = null;
+        renderCustomPresetsUi();
+        if (typeof showToast === 'function') {
+          showToast(`Vorlage „${preset.name}“ gelöscht.`, 'info', 1800);
+        }
+      });
+
+      row.appendChild(btn);
+      row.appendChild(delBtn);
+      container.appendChild(row);
+    }
+  }
+
   function updatePresetCardsUi() {
     const isDoc = state.mode === 'document';
     const docList = el('presets-doc');
@@ -821,6 +1382,7 @@ async function boot() {
     document.querySelectorAll('[data-preset]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.preset === activePresetName);
     });
+    renderCustomPresetsUi();
   }
 
   function applyPreset(name) {
@@ -834,6 +1396,8 @@ async function boot() {
     };
 
     let label = name;
+    state.handwriting.enabled = false;
+    state.paperFold.enabled = false;
     if (name === 'doc_flyover' || name === 'archivar') {
       label = 'Dokument-Überflug';
       state.mode = 'document';
@@ -869,6 +1433,38 @@ async function boot() {
       state.keyframes = {
         start: { pos: [startSide, -0.40, 1.85], target: [cx * 0.25, cy * 0.25, 0.0], fov: 36 },
         end: { pos: [cx + endSide, cy + 0.10, 1.24], target: [cx, cy, 0.04], fov: 32 },
+      };
+    } else if (name === 'letter_reveal') {
+      label = 'Brief entsteht';
+      state.mode = 'document';
+      state.cutout.enabled = false;
+      state.effects.highlightEnabled = false;
+      state.effects.highlightAlways = false;
+      state.handwriting.enabled = true;
+      state.handwriting.followCam = true;
+      setLook({ dof: 0.010, grain: 0.015, vig: 0.18, handheld: true, dim: 0.0 });
+      state.keyframes = {
+        start: { pos: [-0.14, 0.10, 1.48], target: [-0.06, 0.08, 0.0], fov: 34 },
+        end: { pos: [0.12, -0.10, 1.38], target: [0.02, -0.08, 0.0], fov: 33 },
+      };
+      if (!paperCleanTex || !inkMaskTex || !revealMapTex) {
+        if (activeProjectId && backendOnline && typeof runHandwritingJob === 'function') {
+          runHandwritingJob();
+        } else {
+          buildDemoHandwritingTextures();
+        }
+      }
+    } else if (name === 'letter_unfold') {
+      label = 'Brief faltet sich auf';
+      state.mode = 'document';
+      state.cutout.enabled = false;
+      state.effects.highlightEnabled = false;
+      state.effects.highlightAlways = false;
+      state.paperFold.enabled = true;
+      setLook({ dof: 0.0, grain: 0.015, vig: 0.20, handheld: true, dim: 0.0 });
+      state.keyframes = {
+        start: { pos: [-0.32, -0.30, 1.42], target: [0.0, 0.0, 0.0], fov: 35 },
+        end: { pos: [0.08, -0.05, 1.68], target: [0.0, 0.0, 0.0], fov: 34 },
       };
     } else if (name === 'pushin') {
       label = 'Doku-Fahrt';
@@ -1112,8 +1708,28 @@ async function boot() {
     // Kontext-Sichtbarkeit: im Dokumenten-Modus sind Tiefe & Motiv-Freistellung nicht nötig
     const depthFs = el('depth-fieldset');
     const segFs = el('segment-fieldset');
+    const hwFs = el('panel-handwriting');
+    const annFs = el('panel-annotations');
+    const foldFs = el('panel-paperfold');
     if (depthFs) depthFs.classList.toggle('hidden', isDoc);
     if (segFs) segFs.classList.toggle('hidden', isDoc);
+    if (hwFs) hwFs.classList.toggle('hidden', !isDoc);
+    if (annFs) annFs.classList.toggle('hidden', !isDoc);
+    if (foldFs) foldFs.classList.toggle('hidden', !isDoc);
+    if (el('fold-enabled')) el('fold-enabled').checked = !!state.paperFold.enabled;
+    if (el('fold-seal')) el('fold-seal').checked = !!state.paperFold.showSeal;
+    if (!isDoc && annDrawMode) setAnnDrawMode(false);
+    renderAnnotationsListUi();
+    if (el('hw-enabled')) el('hw-enabled').checked = !!state.handwriting.enabled;
+    if (el('hw-sensitivity')) el('hw-sensitivity').value = state.handwriting.sensitivity;
+    if (el('val-hw-sens')) el('val-hw-sens').textContent = `${Math.round(state.handwriting.sensitivity * 100)} %`;
+    if (el('hw-softness')) el('hw-softness').value = state.handwriting.softness;
+    if (el('val-hw-soft')) el('val-hw-soft').textContent = `${Math.round((state.handwriting.softness / 0.08) * 100)} %`;
+    if (el('hw-follow-cam')) el('hw-follow-cam').checked = !!state.handwriting.followCam;
+    if (el('hw-angle')) el('hw-angle').value = state.handwriting.angle;
+    if (el('val-hw-angle')) el('val-hw-angle').textContent = `${Math.round(state.handwriting.angle)}°`;
+    if (el('hw-use-cutout-roi')) el('hw-use-cutout-roi').checked = !!state.handwriting.useCutoutRoi;
+    if (el('hw-use-mask-override')) el('hw-use-mask-override').checked = !!state.handwriting.useMaskOverride;
     if (isDoc && selectMode) setSelectMode(false);
     const modeHelp = el('mode-help');
     if (modeHelp) {
@@ -1181,13 +1797,87 @@ async function boot() {
   document.querySelectorAll('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
   });
+  {
+    const openSaveBtn = el('btn-save-custom-preset');
+    const saveRow = el('save-custom-preset-row');
+    const nameInput = el('custom-preset-name-input');
+    const confirmBtn = el('btn-custom-preset-confirm');
+    const cancelBtn = el('btn-custom-preset-cancel');
+    const closeSaveRow = () => {
+      if (saveRow) saveRow.classList.add('hidden');
+      if (openSaveBtn) openSaveBtn.classList.remove('hidden');
+    };
+    const commitCustomPreset = () => {
+      const name = (nameInput ? nameInput.value : '').trim();
+      if (!name) {
+        if (nameInput) nameInput.focus();
+        return;
+      }
+      const loopSel = el('export-loop-mode');
+      const preset = {
+        id: 'custom_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+        name,
+        mode: state.mode,
+        duration: state.duration,
+        loopMode: (loopSel && loopSel.value) || 'none',
+        keyframes: {
+          start: { pos: [...state.keyframes.start.pos], target: [...state.keyframes.start.target], fov: state.keyframes.start.fov },
+          end: { pos: [...state.keyframes.end.pos], target: [...state.keyframes.end.target], fov: state.keyframes.end.fov },
+        },
+        cutout: {
+          enabled: !!state.cutout.enabled,
+          lift: state.cutout.lift,
+        },
+        effects: { ...state.effects },
+      };
+      const list = loadCustomPresets();
+      list.push(preset);
+      if (!saveCustomPresets(list)) {
+        showToast('Speichern im Browser-Speicher fehlgeschlagen.', 'error', 3000);
+        return;
+      }
+      activePresetName = preset.id;
+      closeSaveRow();
+      updatePresetCardsUi();
+      showToast(`Eigene Vorlage „${name}“ gespeichert.`, 'ok', 2000);
+    };
+    if (openSaveBtn && saveRow) {
+      openSaveBtn.addEventListener('click', () => {
+        openSaveBtn.classList.add('hidden');
+        saveRow.classList.remove('hidden');
+        if (nameInput) {
+          nameInput.value = '';
+          nameInput.focus();
+        }
+      });
+    }
+    if (confirmBtn) confirmBtn.addEventListener('click', commitCustomPreset);
+    if (cancelBtn) cancelBtn.addEventListener('click', closeSaveRow);
+    if (nameInput) {
+      nameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitCustomPreset();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSaveRow();
+        }
+      });
+    }
+  }
 
   function clearServerLayerAssets() {
     setMaskTexture(null);
     setBgCleanTexture(null);
+    setHandwritingTextures(null, null, null);
+    state.handwriting.enabled = false;
+    state.annotations = [];
+    annotationsVersion++;
+    if (annDrawMode) setAnnDrawMode(false);
     state.assets = {
       original: null, work: null, stage: null, depth: null,
       mask: null, mask_candidates: [], mask_selected: null, bg_clean: null,
+      ink_mask: null, paper_clean: null, reveal_map: null,
     };
     lastInpaintedMask = null;
     bgDirty = false;
@@ -1289,6 +1979,15 @@ async function boot() {
     liveCam.manualOverride = false;
     camStatusFromProgress();
   });
+  const jumpScrub = (val) => {
+    if (isExporting || selectMode) return;
+    state.progress = val;
+    scrub.value = String(val);
+    liveCam.manualOverride = false;
+    camStatusFromProgress();
+  };
+  el('btn-scrub-start')?.addEventListener('click', () => jumpScrub(0));
+  el('btn-scrub-end')?.addEventListener('click', () => jumpScrub(1));
 
   el('btn-set-start').addEventListener('click', () => {
     state.keyframes.start = {
@@ -1383,10 +2082,16 @@ async function boot() {
         depth: state.assets.depth || 'depth_16bit.png',
         mask: state.assets.mask || null,
         bg_clean: state.assets.bg_clean || null,
+        ink_mask: state.assets.ink_mask || null,
+        paper_clean: state.assets.paper_clean || null,
+        reveal_map: state.assets.reveal_map || null,
       },
       cutout: state.cutout,
       effects: state.effects,
       keyframes: state.keyframes,
+      handwriting: state.handwriting,
+      annotations: state.annotations,
+      paperFold: state.paperFold,
     };
     if (state.vector_mask) projectJson.vector_mask = state.vector_mask;
     const blob = new Blob([JSON.stringify(projectJson, null, 2)], { type: 'application/json' });
@@ -1405,6 +2110,25 @@ async function boot() {
   let lastX = 0;
   let lastY = 0;
   canvas.addEventListener('pointerdown', (e) => {
+    if (annDrawMode && state.mode === 'document' && !isExporting && !selectMode) {
+      updateDragPlane();
+      const pt = clientToImageCoords(e.clientX, e.clientY);
+      if (!pt) return;
+      const startT = Math.max(0, Math.min(0.95, parseFloat(el('ann-start-t')?.value) || 0.15));
+      const endT = Math.max(startT + 0.05, Math.min(1.0, parseFloat(el('ann-end-t')?.value) || 0.55));
+      annDraft = {
+        id: 'ann_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
+        kind: el('ann-kind')?.value || 'underline',
+        style: el('ann-style')?.value || 'ink',
+        thickness: parseFloat(el('ann-thickness')?.value) || 1.0,
+        start_t: startT,
+        end_t: endT,
+        points: [{ x: pt[0], y: pt[1] }, { x: pt[0], y: pt[1] }],
+      };
+      annotationsVersion++;
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
     dragging = true;
     lastX = e.clientX;
     lastY = e.clientY;
@@ -1415,6 +2139,14 @@ async function boot() {
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove', (e) => {
+    if (annDraft) {
+      const pt = clientToImageCoords(e.clientX, e.clientY);
+      if (pt) {
+        annDraft.points[1] = { x: pt[0], y: pt[1] };
+        annotationsVersion++;
+      }
+      return;
+    }
     if (!dragging) return;
     const dx = (e.clientX - lastX) / Math.max(200, canvas.clientWidth);
     const dy = (e.clientY - lastY) / Math.max(200, canvas.clientHeight);
@@ -1425,7 +2157,27 @@ async function boot() {
     liveCam.target.x -= dx * 0.55;
     liveCam.target.y += dy * 0.55;
   });
-  canvas.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('pointerup', () => {
+    if (annDraft) {
+      const p0 = annDraft.points[0];
+      const p1 = annDraft.points[1];
+      const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      if (dist >= 0.015) {
+        const clean = normalizeAnnotation(annDraft);
+        if (clean) {
+          state.annotations.push(clean);
+          projectDirty = true;
+          updateDirtyUi();
+          renderAnnotationsListUi();
+          showToast('Hervorhebung hinzugefügt.', 'ok', 1600);
+        }
+      }
+      annDraft = null;
+      annotationsVersion++;
+      return;
+    }
+    dragging = false;
+  });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     liveCam.manualOverride = true;
@@ -1789,6 +2541,15 @@ async function boot() {
     // Pfad-Liste, Rundungs-Slider, Modus-Auswahl sowie Undo-/Clear-/Apply-
     // Buttons werden vom Controller synchronisiert.
     vectorPaths.renderControls();
+    const floatUndoBtn = el('btn-sel-undo');
+    if (floatUndoBtn) {
+      if (selState.tool === 'vector') {
+        const vecUndo = el('btn-vector-undo');
+        floatUndoBtn.disabled = !hasInteract || !vecUndo || vecUndo.disabled;
+      } else {
+        floatUndoBtn.disabled = !(hasInteract && selState.points.length > 0);
+      }
+    }
   }
 
   function buildMaskTintCanvas(img) {
@@ -2375,6 +3136,11 @@ async function boot() {
     if (floatBar) floatBar.classList.toggle('hidden', !selectMode);
     const camBar = el('stage-cam-bar');
     if (camBar) camBar.classList.toggle('hidden', selectMode || isExporting);
+    const transportBar = el('transport-bar');
+    if (transportBar) {
+      transportBar.classList.toggle('is-locked', selectMode);
+      transportBar.inert = selectMode;
+    }
     updateSegmentControls();
     if (selectMode) {
       drawSelectOverlay();
@@ -2392,6 +3158,11 @@ async function boot() {
     if (floatBar) floatBar.classList.add('hidden');
     const camBar = el('stage-cam-bar');
     if (camBar) camBar.classList.toggle('hidden', isExporting);
+    const transportBar = el('transport-bar');
+    if (transportBar) {
+      transportBar.classList.remove('is-locked');
+      transportBar.inert = false;
+    }
     selState.points = [];
     selState.box = null;
     selState.dragStart = null;
@@ -2971,7 +3742,25 @@ async function boot() {
         mask_candidates: Array.isArray(assets.mask_candidates) ? assets.mask_candidates.slice() : [],
         mask_selected: assets.mask_selected || null,
         bg_clean: assets.bg_clean || null,
+        ink_mask: assets.ink_mask || null,
+        paper_clean: assets.paper_clean || null,
+        reveal_map: assets.reveal_map || null,
       };
+      const hwMeta = project.handwriting && typeof project.handwriting === 'object' ? project.handwriting : {};
+      state.handwriting.enabled = !!hwMeta.enabled;
+      if (typeof hwMeta.sensitivity === 'number') state.handwriting.sensitivity = hwMeta.sensitivity;
+      if (typeof hwMeta.softness === 'number') state.handwriting.softness = hwMeta.softness;
+      if (typeof hwMeta.angle === 'number') state.handwriting.angle = hwMeta.angle;
+      if (typeof hwMeta.followCam === 'boolean') state.handwriting.followCam = hwMeta.followCam;
+      if (typeof hwMeta.useCutoutRoi === 'boolean') state.handwriting.useCutoutRoi = hwMeta.useCutoutRoi;
+      if (typeof hwMeta.useMaskOverride === 'boolean') state.handwriting.useMaskOverride = hwMeta.useMaskOverride;
+      state.annotations = Array.isArray(project.annotations)
+        ? project.annotations.map(normalizeAnnotation).filter(Boolean)
+        : [];
+      const pfMeta = project.paperFold && typeof project.paperFold === 'object' ? project.paperFold : {};
+      state.paperFold.enabled = !!pfMeta.enabled;
+      state.paperFold.showSeal = pfMeta.showSeal !== false;
+      annotationsVersion++;
 
       liveCam.manualOverride = false;
       state.playing = false;
@@ -3006,6 +3795,18 @@ async function boot() {
           newBgCleanTex = await loadServerTexture(serverFileUrl(projectId, assets.bg_clean));
         } catch (_) { /* LaMa-Hintergrund bleibt leer */ }
       }
+      let newPaperCleanTex = null;
+      let newInkMaskTex = null;
+      let newRevealMapTex = null;
+      if (assets.paper_clean && assets.ink_mask && assets.reveal_map) {
+        try {
+          [newPaperCleanTex, newInkMaskTex, newRevealMapTex] = await Promise.all([
+            loadServerTexture(serverFileUrl(projectId, assets.paper_clean)),
+            loadServerTexture(serverFileUrl(projectId, assets.ink_mask)),
+            loadServerTexture(serverFileUrl(projectId, assets.reveal_map)),
+          ]);
+        } catch (_) { /* Brief-Assets bleiben leer */ }
+      }
       if (newBaseTex) {
         setTextures(newBaseTex, newDepthTex, newBaseTex.image.naturalWidth, newBaseTex.image.naturalHeight);
       } else if (newDepthTex) {
@@ -3013,6 +3814,7 @@ async function boot() {
       }
       setMaskTexture(newMaskTex);
       setBgCleanTexture(newBgCleanTex);
+      setHandwritingTextures(newPaperCleanTex, newInkMaskTex, newRevealMapTex);
       if (newBgCleanTex) {
         lastInpaintedMask = state.assets.mask_selected || state.assets.mask || null;
         bgDirty = false;
@@ -3157,6 +3959,9 @@ async function boot() {
       cutout: state.cutout,
       effects: state.effects,
       keyframes: state.keyframes,
+      handwriting: state.handwriting,
+      annotations: state.annotations,
+      paperFold: state.paperFold,
     };
     const saveBtn = triggerBtn || el('btn-save-project');
     try {
@@ -3610,6 +4415,18 @@ async function boot() {
     drawSelectOverlay();
     updateSegmentControls();
   });
+  {
+    const floatUndoBtn = el('btn-sel-undo');
+    if (floatUndoBtn) {
+      floatUndoBtn.addEventListener('click', () => {
+        if (selState.tool === 'vector') {
+          el('btn-vector-undo')?.click();
+        } else {
+          el('btn-undo-point')?.click();
+        }
+      });
+    }
+  }
   el('btn-clear-box').addEventListener('click', () => {
     const canInteract = backendOnline && !!activeProjectId && !aiJobRunning && !isExporting;
     if (!canInteract || !selState.box) return;
@@ -4145,24 +4962,266 @@ async function boot() {
 
   let lastTs = performance.now();
 
+  async function runHandwritingJob() {
+    const hwStatus = el('hw-status');
+    const btn = el('btn-run-handwriting');
+    if (!activeProjectId || !backendOnline) {
+      buildDemoHandwritingTextures();
+      state.handwriting.enabled = true;
+      syncUiFromState();
+      if (hwStatus) hwStatus.textContent = 'Demo-Brief vorbereitet (12 Zeilen).';
+      showToast('Demo-Brief-Animation bereit.', 'ok', 1800);
+      return;
+    }
+    const pid = activeProjectId;
+    const body = {
+      sensitivity: state.handwriting.sensitivity,
+      angle: state.handwriting.angle,
+      use_mask_override: !!state.handwriting.useMaskOverride,
+    };
+    if (state.handwriting.useCutoutRoi) {
+      body.roi = [state.cutout.x, state.cutout.y, state.cutout.w, state.cutout.h];
+    }
+    try {
+      if (hwStatus) hwStatus.textContent = 'Analysiere Tinte & Papier …';
+      setActionStatus('Analysiere Brief (Tinte & Papier) …', 'busy');
+      const res = await withBusyButton(btn, 'Analysiere …', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/handwriting`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      );
+      if (activeProjectId !== pid) return;
+      state.assets.ink_mask = (res.assets && res.assets.ink_mask) || 'ink_mask.png';
+      state.assets.paper_clean = (res.assets && res.assets.paper_clean) || 'paper_clean.png';
+      state.assets.reveal_map = (res.assets && res.assets.reveal_map) || 'reveal_map.png';
+      const [pTex, iTex, rTex] = await Promise.all([
+        loadServerTexture(serverFileUrl(pid, state.assets.paper_clean)),
+        loadServerTexture(serverFileUrl(pid, state.assets.ink_mask)),
+        loadServerTexture(serverFileUrl(pid, state.assets.reveal_map)),
+      ]);
+      if (activeProjectId !== pid) {
+        pTex.dispose(); iTex.dispose(); rTex.dispose();
+        return;
+      }
+      setHandwritingTextures(pTex, iTex, rTex);
+      state.handwriting.enabled = true;
+      projectDirty = true;
+      updateDirtyUi();
+      syncUiFromState();
+      const lines = typeof res.lines_detected === 'number' ? res.lines_detected : '?';
+      if (hwStatus) hwStatus.textContent = `Bereit: ${lines} Zeilen erkannt (${res.elapsed_ms || '?'} ms).`;
+      setActionStatus(`Brief-Analyse fertig (${lines} Zeilen).`, 'ok');
+      showToast(`Brief-Animation bereit (${lines} Zeilen).`, 'ok', 2200);
+    } catch (err) {
+      if (hwStatus) hwStatus.textContent = 'Fehler: ' + err.message;
+      setActionStatus('Brief-Analyse fehlgeschlagen: ' + err.message, 'error');
+      showToast('Brief-Analyse fehlgeschlagen: ' + err.message, 'error');
+    }
+  }
+
+  {
+    el('btn-run-handwriting')?.addEventListener('click', runHandwritingJob);
+    el('hw-enabled')?.addEventListener('change', (e) => {
+      state.handwriting.enabled = !!e.target.checked;
+      if (state.handwriting.enabled && (!paperCleanTex || !inkMaskTex || !revealMapTex)) {
+        runHandwritingJob();
+      }
+      projectDirty = true;
+      updateDirtyUi();
+    });
+    el('hw-sensitivity')?.addEventListener('input', (e) => {
+      state.handwriting.sensitivity = parseFloat(e.target.value) || 0.5;
+      if (el('val-hw-sens')) el('val-hw-sens').textContent = `${Math.round(state.handwriting.sensitivity * 100)} %`;
+      projectDirty = true;
+      updateDirtyUi();
+    });
+    el('hw-softness')?.addEventListener('input', (e) => {
+      state.handwriting.softness = parseFloat(e.target.value) || 0.025;
+      if (el('val-hw-soft')) el('val-hw-soft').textContent = `${Math.round((state.handwriting.softness / 0.08) * 100)} %`;
+      projectDirty = true;
+      updateDirtyUi();
+    });
+    el('hw-follow-cam')?.addEventListener('change', (e) => {
+      state.handwriting.followCam = !!e.target.checked;
+      projectDirty = true;
+      updateDirtyUi();
+    });
+    el('hw-angle')?.addEventListener('input', (e) => {
+      state.handwriting.angle = parseFloat(e.target.value) || 0;
+      if (el('val-hw-angle')) el('val-hw-angle').textContent = `${Math.round(state.handwriting.angle)}°`;
+      projectDirty = true;
+      updateDirtyUi();
+    });
+    el('hw-use-cutout-roi')?.addEventListener('change', (e) => {
+      state.handwriting.useCutoutRoi = !!e.target.checked;
+      projectDirty = true;
+      updateDirtyUi();
+    });
+    el('hw-use-mask-override')?.addEventListener('change', (e) => {
+      state.handwriting.useMaskOverride = !!e.target.checked;
+      projectDirty = true;
+      updateDirtyUi();
+    });
+  }
+
+  function setAnnDrawMode(active) {
+    annDrawMode = !!active && state.mode === 'document';
+    if (!annDrawMode) annDraft = null;
+    canvas.classList.toggle('is-ann-draw', annDrawMode);
+    const btn = el('btn-ann-draw');
+    if (btn) {
+      btn.classList.toggle('is-active', annDrawMode);
+      btn.textContent = annDrawMode ? '✓ Zeichnen beenden' : '✎ Auf Dokument zeichnen';
+    }
+    const st = el('ann-status');
+    if (st) {
+      st.textContent = annDrawMode
+        ? 'Auf dem Dokument ziehen, um Zeile zu unterstreichen, markieren oder Wort einzukreisen.'
+        : '';
+    }
+  }
+
+  function renderAnnotationsListUi() {
+    const listEl = el('ann-list');
+    const clearBtn = el('btn-ann-clear');
+    if (!listEl) return;
+    listEl.textContent = '';
+    const items = state.annotations || [];
+    if (clearBtn) clearBtn.classList.toggle('hidden', items.length === 0);
+    items.forEach((ann, idx) => {
+      const row = document.createElement('div');
+      row.className = 'ann-item';
+      const meta = document.createElement('span');
+      meta.className = 'ann-item-meta';
+      const kLabel = (ANNOTATION_KINDS[ann.kind] && ANNOTATION_KINDS[ann.kind].label) || ann.kind;
+      const sLabel = (ANNOTATION_STYLES[ann.style] && ANNOTATION_STYLES[ann.style].label) || ann.style;
+      meta.textContent = `${idx + 1}. ${kLabel} · ${sLabel} (${Math.round(ann.start_t * 100)}–${Math.round(ann.end_t * 100)} %)`;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.title = 'Hervorhebung löschen';
+      del.textContent = '×';
+      del.addEventListener('click', () => {
+        state.annotations.splice(idx, 1);
+        annotationsVersion++;
+        projectDirty = true;
+        updateDirtyUi();
+        renderAnnotationsListUi();
+      });
+      row.appendChild(meta);
+      row.appendChild(del);
+      listEl.appendChild(row);
+    });
+  }
+
+  {
+    el('ann-thickness')?.addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value) || 1.0;
+      if (el('val-ann-thick')) el('val-ann-thick').textContent = `${Math.round(v * 100)} %`;
+    });
+    el('ann-kind')?.addEventListener('change', (e) => {
+      const styleSel = el('ann-style');
+      if (!styleSel) return;
+      if (e.target.value === 'marker') styleSel.value = 'marker';
+      else if (e.target.value === 'circle' && styleSel.value === 'marker') styleSel.value = 'red_pencil';
+      else if (e.target.value === 'underline' && styleSel.value === 'marker') styleSel.value = 'ink';
+    });
+    el('btn-ann-draw')?.addEventListener('click', () => setAnnDrawMode(!annDrawMode));
+    el('btn-ann-from-cutout')?.addEventListener('click', () => {
+      const r = state.cutout;
+      const kind = el('ann-kind')?.value || 'underline';
+      const style = el('ann-style')?.value || 'ink';
+      const thickness = parseFloat(el('ann-thickness')?.value) || 1.0;
+      const startT = Math.max(0, Math.min(0.95, parseFloat(el('ann-start-t')?.value) || 0.15));
+      const endT = Math.max(startT + 0.05, Math.min(1.0, parseFloat(el('ann-end-t')?.value) || 0.55));
+      let points;
+      if (kind === 'circle') {
+        points = [{ x: r.x, y: r.y }, { x: r.x + r.w, y: r.y + r.h }];
+      } else if (kind === 'marker') {
+        const my = r.y + r.h * 0.5;
+        points = [{ x: r.x, y: my }, { x: r.x + r.w, y: my }];
+      } else {
+        const uy = Math.min(0.99, r.y + r.h);
+        points = [{ x: r.x, y: uy }, { x: r.x + r.w, y: uy }];
+      }
+      const clean = normalizeAnnotation({
+        id: 'ann_' + Date.now().toString(36),
+        kind, style, thickness, start_t: startT, end_t: endT, points,
+      });
+      if (clean) {
+        state.annotations.push(clean);
+        annotationsVersion++;
+        projectDirty = true;
+        updateDirtyUi();
+        renderAnnotationsListUi();
+        showToast('Hervorhebung aus Fokus-Rahmen angelegt.', 'ok', 1800);
+      }
+    });
+    el('btn-ann-clear')?.addEventListener('click', () => {
+      state.annotations = [];
+      annotationsVersion++;
+      projectDirty = true;
+      updateDirtyUi();
+      renderAnnotationsListUi();
+    });
+    el('fold-enabled')?.addEventListener('change', (e) => {
+      state.paperFold.enabled = !!e.target.checked;
+      if (state.paperFold.enabled) {
+        state.cutout.enabled = false;
+        state.effects.highlightEnabled = false;
+      }
+      projectDirty = true;
+      updateDirtyUi();
+      syncUiFromState();
+    });
+    el('fold-seal')?.addEventListener('change', (e) => {
+      state.paperFold.showSeal = !!e.target.checked;
+      if (foldBackMats[2]) {
+        foldBackMats[2].uniforms.uMap.value = state.paperFold.showSeal ? paperBackSealTex : paperBackPlainTex;
+      }
+      projectDirty = true;
+      updateDirtyUi();
+    });
+  }
+
   // Deterministisches Rendern eines einzelnen Zeitpunkts – gemeinsame Basis für
   // Live-Vorschau und Video-Export (identische Clip-Zeit => identische Frames).
   function renderAtProgress(progress, clipTimeSec) {
     const eased = easeInOutCubic(progress);
     const ks = state.keyframes.start;
     const ke = state.keyframes.end;
+    const isDoc = state.mode === 'document';
+    const revealActive = isDoc
+      && !!state.handwriting.enabled
+      && !!paperCleanTex
+      && !!inkMaskTex
+      && !!revealMapTex;
 
     if (!liveCam.manualOverride) {
-      liveCam.pos.set(
-        ks.pos[0] + (ke.pos[0] - ks.pos[0]) * eased,
-        ks.pos[1] + (ke.pos[1] - ks.pos[1]) * eased,
-        ks.pos[2] + (ke.pos[2] - ks.pos[2]) * eased,
-      );
-      liveCam.target.set(
-        ks.target[0] + (ke.target[0] - ks.target[0]) * eased,
-        ks.target[1] + (ke.target[1] - ks.target[1]) * eased,
-        ks.target[2] + (ke.target[2] - ks.target[2]) * eased,
-      );
+      let px = ks.pos[0] + (ke.pos[0] - ks.pos[0]) * eased;
+      let py = ks.pos[1] + (ke.pos[1] - ks.pos[1]) * eased;
+      const pz = ks.pos[2] + (ke.pos[2] - ks.pos[2]) * eased;
+      let tx = ks.target[0] + (ke.target[0] - ks.target[0]) * eased;
+      let ty = ks.target[1] + (ke.target[1] - ks.target[1]) * eased;
+      const tz = ks.target[2] + (ke.target[2] - ks.target[2]) * eased;
+
+      // Optionale Schreib-Kamera: folgt sanft und deterministisch der aktuellen Schreibposition
+      if (revealActive && state.handwriting.followCam && revealTrack.length >= 2) {
+        const fIdx = Math.max(0, Math.min(revealTrack.length - 1, progress * (revealTrack.length - 1)));
+        const i0 = Math.floor(fIdx);
+        const i1 = Math.min(revealTrack.length - 1, i0 + 1);
+        const frac = fIdx - i0;
+        const wx = revealTrack[i0].x + (revealTrack[i1].x - revealTrack[i0].x) * frac;
+        const wy = revealTrack[i0].y + (revealTrack[i1].y - revealTrack[i0].y) * frac;
+        tx = tx * 0.45 + wx * 0.55;
+        ty = ty * 0.45 + wy * 0.55;
+        px = px * 0.55 + wx * 0.45;
+        py = py * 0.55 + wy * 0.45;
+      }
+
+      liveCam.pos.set(px, py, pz);
+      liveCam.target.set(tx, ty, tz);
       liveCam.fov = ks.fov + (ke.fov - ks.fov) * eased;
     }
 
@@ -4175,8 +5234,79 @@ async function boot() {
       camera.updateProjectionMatrix();
     }
 
-    const isDoc = state.mode === 'document';
     mainMat.uniforms.uIsParallax.value = isDoc ? 0.0 : 1.0;
+    mainMat.uniforms.uRevealEnabled.value = revealActive ? 1.0 : 0.0;
+    mainMat.uniforms.uRevealProgress.value = progress;
+    mainMat.uniforms.uRevealSoftness.value = state.handwriting.softness;
+
+    // 3D-Papier-Faltung („Brief faltet sich auf“, Phase 9.4)
+    const foldActive = isDoc && !!state.paperFold.enabled && !!foldGroup && !!baseTex;
+    if (mainMesh) mainMesh.visible = !foldActive;
+    if (foldGroup) {
+      foldGroup.visible = foldActive;
+      if (foldActive) {
+        // Unterer Flügel öffnet zuerst (t=0.04..0.52), oberer Flügel folgt (t=0.34..0.86)
+        const botOpen = easeInOutCubic(Math.max(0, Math.min(1, (progress - 0.04) / 0.48)));
+        const topOpen = easeInOutCubic(Math.max(0, Math.min(1, (progress - 0.34) / 0.52)));
+        const botFold = 1.0 - botOpen;
+        const topFold = 1.0 - topOpen;
+        const botAngle = botFold * Math.PI * 0.985;
+        const topAngle = topFold * Math.PI * 0.965;
+        if (foldBotPivot) foldBotPivot.rotation.x = -botAngle;
+        if (foldTopPivot) foldTopPivot.rotation.x = topAngle;
+
+        const gSize = Math.max(1.0, canvas.height / 480.0);
+        // [0] = Mitte, [1] = Oben, [2] = Unten
+        const shades = [
+          1.0 - 0.16 * Math.max(topFold, botFold),
+          0.76 + 0.24 * Math.abs(Math.cos(topAngle * 0.5)),
+          0.78 + 0.22 * Math.abs(Math.cos(botAngle * 0.5)),
+        ];
+        const creaseT = [0.34 * Math.sin(topAngle * 0.5), 0.0, 0.36 * Math.sin(botAngle * 0.5)];
+        const creaseB = [0.36 * Math.sin(botAngle * 0.5), 0.34 * Math.sin(topAngle * 0.5), 0.0];
+        foldFrontMats.forEach((m, idx) => {
+          m.uniforms.uMap.value = baseTex;
+          m.uniforms.uShade.value = shades[idx];
+          m.uniforms.uCreaseTop.value = creaseT[idx];
+          m.uniforms.uCreaseBottom.value = creaseB[idx];
+          m.uniforms.uGrainAmount.value = state.effects.grainAmount;
+          m.uniforms.uGrainSize.value = gSize;
+          m.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
+          m.uniforms.uTime.value = clipTimeSec;
+        });
+        foldBackMats.forEach((m, idx) => {
+          m.uniforms.uShade.value = shades[idx];
+          m.uniforms.uCreaseTop.value = creaseT[idx] * 0.6;
+          m.uniforms.uCreaseBottom.value = creaseB[idx] * 0.6;
+          m.uniforms.uGrainAmount.value = state.effects.grainAmount;
+          m.uniforms.uGrainSize.value = gSize;
+          m.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
+          m.uniforms.uTime.value = clipTimeSec;
+        });
+      }
+    }
+
+    // Animierte Dokument-Annotationen (Phase 9.3) – synchron in Vorschau & MP4-Export
+    if (annotationMesh && annotationCanvas && annotationTex) {
+      const hasAnns = isDoc && !foldActive && ((state.annotations && state.annotations.length > 0) || !!annDraft);
+      annotationMesh.visible = hasAnns;
+      if (hasAnns) {
+        const annKey = `${annotationsVersion}:${progress.toFixed(4)}:${annDraft ? 'd' : ''}`;
+        if (annKey !== lastAnnRenderKey) {
+          lastAnnRenderKey = annKey;
+          const actx = annotationCanvas.getContext('2d');
+          renderAnnotationsToCanvas(
+            actx,
+            annotationCanvas.width,
+            annotationCanvas.height,
+            state.annotations,
+            progress,
+            annDraft,
+          );
+          annotationTex.needsUpdate = true;
+        }
+      }
+    }
     mainMat.uniforms.uParallaxStrength.value = state.effects.parallaxStrength;
     mainMat.uniforms.uEdgeGuard.value = state.effects.edgeGuard;
     mainMat.uniforms.uDepthCurve.value = state.effects.depthCurve;

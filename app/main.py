@@ -1829,6 +1829,125 @@ async def project_upscale(
     return result
 
 
+@app.post("/api/projects/{project_id}/handwriting")
+async def project_handwriting(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """Tinte-/Papier-Trennung & Schreibfluss-Zeitkarte (Phase 9.1, 0 MB VRAM).
+
+    Erzeugt ``ink_mask.png``, ``paper_clean.png`` und ``reveal_map.png`` über
+    ``app.workers.handwriting_worker`` und trägt die relativen Asset-Pfade in
+    ``project.json`` ein.
+
+    JSON-Body (alle optional):
+    - ``roi``: ``[x, y, w, h]`` oder ``{"x", "y", "w", "h"}`` (normalisiert 0..1)
+    - ``sensitivity``: float 0.0..1.0 (Default ``0.5``)
+    - ``angle``: float -45.0..45.0 (Default ``15.0``)
+    - ``dilate``: int 1..15 (Default ``3``)
+    - ``inpaint_backend``: ``"opencv"`` | ``"lama"`` | ``"mat"`` (Default ``"opencv"``)
+    - ``target``: ``"stage"`` | ``"work"`` (Default ``"stage"`` mit Fallback auf ``work.png``)
+    - ``use_mask_override``: bool (nutzt ``mask.png`` aus Pinsel-Korrektur als Tintenmaske)
+    """
+    project_dir = _project_dir(project_id)
+    req = payload if isinstance(payload, dict) else {}
+
+    target = str(req.get("target") or "stage").lower().strip()
+    if target not in ("stage", "work"):
+        raise HTTPException(status_code=400, detail="target muss 'stage' oder 'work' sein.")
+
+    input_path: Optional[Path] = None
+    if target == "stage" and (project_dir / "stage.png").is_file():
+        input_path = project_dir / "stage.png"
+    elif (project_dir / "work.png").is_file():
+        input_path = project_dir / "work.png"
+    elif (project_dir / "stage.png").is_file():
+        input_path = project_dir / "stage.png"
+    if input_path is None:
+        raise HTTPException(status_code=404, detail="Kein Arbeitsbild (stage.png / work.png) im Projekt gefunden.")
+
+    try:
+        sensitivity = float(req.get("sensitivity", 0.5))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Ungültiger sensitivity-Wert: {exc}") from exc
+    if not (0.0 <= sensitivity <= 1.0):
+        raise HTTPException(status_code=400, detail="sensitivity muss zwischen 0.0 und 1.0 liegen.")
+
+    try:
+        angle = float(req.get("angle", 15.0))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Ungültiger angle-Wert: {exc}") from exc
+    if not (-45.0 <= angle <= 45.0):
+        raise HTTPException(status_code=400, detail="angle muss zwischen -45.0 und 45.0 liegen.")
+
+    try:
+        dilate = int(req.get("dilate", 3))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Ungültiger dilate-Wert: {exc}") from exc
+    dilate = max(1, min(15, dilate))
+
+    inpaint_backend = str(req.get("inpaint_backend") or "opencv").lower().strip()
+    if inpaint_backend not in ("opencv", "lama", "mat"):
+        raise HTTPException(status_code=400, detail="inpaint_backend muss opencv, lama oder mat sein.")
+
+    roi_arg: Optional[str] = None
+    roi_raw = req.get("roi")
+    if roi_raw is not None:
+        if isinstance(roi_raw, dict):
+            roi_vals = [roi_raw.get("x"), roi_raw.get("y"), roi_raw.get("w"), roi_raw.get("h")]
+        elif isinstance(roi_raw, (list, tuple)) and len(roi_raw) == 4:
+            roi_vals = list(roi_raw)
+        else:
+            raise HTTPException(status_code=400, detail="roi muss [x, y, w, h] oder {x, y, w, h} sein.")
+        try:
+            roi_floats = [float(v) for v in roi_vals]
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Ungültige roi-Koordinaten: {exc}") from exc
+        if any(v < 0.0 or v > 1.0 for v in roi_floats) or roi_floats[2] <= 0.01 or roi_floats[3] <= 0.01:
+            raise HTTPException(status_code=400, detail="roi-Werte müssen in 0..1 liegen und eine Fläche > 1 % haben.")
+        roi_arg = ",".join(f"{v:.5f}" for v in roi_floats)
+
+    cmd = [
+        sys.executable, "-m", "app.workers.handwriting_worker",
+        "--input", str(input_path),
+        "--output-dir", str(project_dir),
+        "--sensitivity", str(sensitivity),
+        "--angle", str(angle),
+        "--dilate", str(dilate),
+        "--inpaint-backend", inpaint_backend,
+    ]
+    if roi_arg is not None:
+        cmd.extend(["--roi", roi_arg])
+
+    if bool(req.get("use_mask_override", False)):
+        override_path = project_dir / "mask.png"
+        if not override_path.is_file():
+            raise HTTPException(status_code=404, detail="mask.png fehlt für use_mask_override.")
+        cmd.extend(["--ink-mask-override", str(override_path)])
+
+    stdout, _stderr = await _run_worker_subprocess(cmd, "cpu", "handwriting_worker")
+    result = _parse_worker_stdout_json(stdout)
+
+    with _project_lock(project_id):
+        meta = _read_project_json(project_dir)
+        cur_assets = meta.get("assets")
+        if not isinstance(cur_assets, dict):
+            cur_assets = {}
+        cur_assets["ink_mask"] = "ink_mask.png"
+        cur_assets["paper_clean"] = "paper_clean.png"
+        cur_assets["reveal_map"] = "reveal_map.png"
+        meta["assets"] = cur_assets
+        meta["handwriting"] = {
+            "sensitivity": result.get("sensitivity", sensitivity),
+            "angle": result.get("angle", angle),
+            "roi": result.get("roi"),
+            "lines_detected": result.get("lines_detected", 0),
+        }
+        _atomic_write_json(project_dir / "project.json", meta)
+
+    return result
+
+
 @app.post("/api/projects/{project_id}/export-selftest")
 async def project_export_selftest(project_id: str) -> dict[str, Any]:
     """Aktiven Video-Encoder kurz testen (5 synthetische Frames -> mp4).
