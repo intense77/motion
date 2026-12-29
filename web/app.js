@@ -701,6 +701,7 @@ async function boot() {
       cutoutMat.uniforms.uMap.value = baseTex;
       state.aspect = Math.max(0.25, width / Math.max(1, height));
       rebuildMainPlane();
+      if (typeof updateStageInfoUi === 'function') updateStageInfoUi();
     }
     if (newDepthTex) {
       if (depthTex) depthTex.dispose();
@@ -751,55 +752,137 @@ async function boot() {
     manualOverride: false,
   };
 
+  let activePresetName = null;
+
+  function updatePresetCardsUi() {
+    const isDoc = state.mode === 'document';
+    const docList = el('presets-doc');
+    const photoList = el('presets-photo');
+    if (docList) docList.classList.toggle('hidden', !isDoc);
+    if (photoList) photoList.classList.toggle('hidden', isDoc);
+    document.querySelectorAll('[data-preset]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.preset === activePresetName);
+    });
+  }
+
   function applyPreset(name) {
-    if (name === 'archivar') {
+    // Gemeinsame sichere Look-Basis – jede Vorlage setzt Kamera + Look vollständig zurück.
+    const setLook = ({ dof = 0.016, grain = 0.018, vig = 0.20, handheld = true, dim = 0.46 } = {}) => {
+      state.effects.dofAmount = dof;
+      state.effects.grainAmount = grain;
+      state.effects.vignetteAmount = vig;
+      state.effects.handheld = handheld;
+      state.effects.dimStrength = dim;
+    };
+
+    let label = name;
+    if (name === 'doc_flyover' || name === 'archivar') {
+      label = 'Dokument-Überflug';
       state.mode = 'document';
       state.cutout.enabled = false;
-      state.effects.highlightEnabled = true;
+      state.effects.highlightEnabled = false;
+      state.effects.highlightAlways = false;
+      setLook({ dof: 0.020, grain: 0.015, vig: 0.22, handheld: true, dim: 0.0 });
       state.keyframes = {
-        // Ruhiger diagonaler Überflug statt reinem Zoom
-        start: { pos: [-0.38, -0.32, 2.05], target: [-0.08, 0.02, 0.0], fov: 35 },
-        end: { pos: [0.36, -0.04, 1.55], target: [0.12, -0.08, 0.0], fov: 33 },
+        // Tiefer, schräger Überflug über das ganze Dokument (Tilt-Shift-Anmutung)
+        start: { pos: [-0.36, -0.34, 1.98], target: [-0.08, 0.04, 0.0], fov: 35 },
+        end: { pos: [0.34, -0.06, 1.48], target: [0.10, -0.06, 0.0], fov: 33 },
       };
     } else if (name === 'siegel') {
+      label = 'Ausschnitt-Fokus';
       state.mode = 'document';
       state.cutout.enabled = true;
-      state.cutout.x = 0.635;
-      state.cutout.y = 0.61;
-      state.cutout.w = 0.27;
-      state.cutout.h = 0.26;
-      state.cutout.lift = 0.055;
+      // Vorhandenen Rahmen behalten; nur initialisieren, falls unplausibel.
+      if (!isFinite(state.cutout.w) || state.cutout.w < 0.05 || !isFinite(state.cutout.h) || state.cutout.h < 0.05) {
+        state.cutout.x = 0.35;
+        state.cutout.y = 0.35;
+        state.cutout.w = 0.30;
+        state.cutout.h = 0.30;
+      }
+      state.cutout.lift = 0.065;
       state.effects.highlightEnabled = true;
+      state.effects.highlightAlways = false;
+      setLook({ dof: 0.016, grain: 0.015, vig: 0.22, handheld: true, dim: 0.48 });
+      // Kamera-Ziel dynamisch aus der Mitte des gewählten Fokus-Rahmens berechnen
+      const cx = (state.cutout.x + state.cutout.w * 0.5 - 0.5) * state.aspect;
+      const cy = 0.5 - (state.cutout.y + state.cutout.h * 0.5);
+      const startSide = cx >= 0 ? -0.38 : 0.38;
+      const endSide = cx >= 0 ? 0.34 : -0.34;
       state.keyframes = {
-        // Schräger 3D-Überflug: Start links/tief schräg über das Blatt blickend,
-        // Ende weit rechts/näher am Stempel vorbei schwenkend (spürbarer
-        // seitlicher Winkelwechsel, damit das Siegel über dem Papier gleitet).
-        start: { pos: [-0.45, -0.46, 1.85], target: [0.05, -0.05, 0.0], fov: 36 },
-        end: { pos: [0.72, -0.10, 1.25], target: [0.36, -0.24, 0.04], fov: 32 },
+        start: { pos: [startSide, -0.40, 1.85], target: [cx * 0.25, cy * 0.25, 0.0], fov: 36 },
+        end: { pos: [cx + endSide, cy + 0.10, 1.24], target: [cx, cy, 0.04], fov: 32 },
       };
     } else if (name === 'pushin') {
+      label = 'Doku-Fahrt';
       state.mode = 'photo_parallax';
       state.cutout.enabled = false;
       state.effects.highlightEnabled = false;
-      // Abgestimmter Doku-Standard (synchron zu app/main.py)
       state.effects.parallaxStrength = 0.065;
       state.effects.edgeGuard = 0.06;
+      state.effects.depthCurve = 0.0;
       state.effects.fgLift = 0.02;
       state.effects.bgFillDepth = 0.12;
-      state.effects.dofAmount = 0.018;
-      state.effects.grainAmount = 0.02;
-      state.effects.vignetteAmount = 0.22;
-      state.effects.handheld = true;
+      setLook({ dof: 0.018, grain: 0.020, vig: 0.22, handheld: true });
       state.keyframes = {
         start: { pos: [-0.06, 0.01, 1.54], target: [0.0, 0.0, 0.0], fov: 34 },
         end: { pos: [0.06, -0.01, 1.40], target: [0.0, 0.0, 0.0], fov: 33 },
       };
+    } else if (name === 'portrait_parallax') {
+      label = 'Porträt-Parallax';
+      state.mode = 'photo_parallax';
+      state.cutout.enabled = false;
+      state.effects.highlightEnabled = false;
+      state.effects.parallaxStrength = 0.11;
+      state.effects.edgeGuard = 0.07;
+      state.effects.depthCurve = 0.20;
+      state.effects.fgLift = 0.045;
+      state.effects.bgFillDepth = 0.14;
+      setLook({ dof: 0.024, grain: 0.018, vig: 0.28, handheld: true });
+      state.keyframes = {
+        start: { pos: [-0.22, 0.02, 1.44], target: [0.0, 0.0, 0.0], fov: 34 },
+        end: { pos: [0.22, -0.01, 1.40], target: [0.0, 0.0, 0.0], fov: 34 },
+      };
+    } else if (name === 'dolly_zoom') {
+      label = 'Tiefen-Sog (Dolly-Zoom)';
+      state.mode = 'photo_parallax';
+      state.cutout.enabled = false;
+      state.effects.highlightEnabled = false;
+      state.effects.parallaxStrength = 0.10;
+      state.effects.edgeGuard = 0.08;
+      state.effects.depthCurve = 0.15;
+      state.effects.fgLift = 0.04;
+      state.effects.bgFillDepth = 0.14;
+      setLook({ dof: 0.022, grain: 0.020, vig: 0.30, handheld: false });
+      // Gegenläufige Fahrt: näher heran + weiterer Bildwinkel (Vertigo-Effekt)
+      state.keyframes = {
+        start: { pos: [0.0, 0.0, 1.76], target: [0.0, 0.0, 0.0], fov: 28 },
+        end: { pos: [0.0, 0.0, 1.22], target: [0.0, 0.0, 0.0], fov: 42 },
+      };
+    } else if (name === 'living_photo') {
+      label = 'Lebendes Bild';
+      state.mode = 'photo_parallax';
+      state.cutout.enabled = false;
+      state.effects.highlightEnabled = false;
+      state.effects.parallaxStrength = 0.055;
+      state.effects.edgeGuard = 0.06;
+      state.effects.depthCurve = 0.0;
+      state.effects.fgLift = 0.025;
+      state.effects.bgFillDepth = 0.10;
+      setLook({ dof: 0.012, grain: 0.012, vig: 0.16, handheld: true });
+      state.keyframes = {
+        start: { pos: [-0.04, 0.01, 1.48], target: [0.0, 0.0, 0.0], fov: 34 },
+        end: { pos: [0.04, -0.01, 1.46], target: [0.0, 0.0, 0.0], fov: 34 },
+      };
     }
+    activePresetName = name === 'archivar' ? 'doc_flyover' : name;
     liveCam.manualOverride = false;
     projectDirty = true;
     updateDirtyUi();
     syncUiFromState();
     rebuildCutoutMeshes();
+    if (typeof setActionStatus === 'function') {
+      setActionStatus(`Vorlage „${label}“ angewendet.`, 'ok');
+    }
   }
 
   // UI-Bindings
@@ -977,13 +1060,33 @@ async function boot() {
     const modeHelp = el('mode-help');
     if (modeHelp) {
       modeHelp.textContent = isDoc
-        ? 'Für Dokumente brauchst du keine KI-Vorbereitung – geh direkt zu Schritt 2.'
-        : 'Für Fotos mit 3D-Tiefe: zuerst Tiefe berechnen, optional Motiv freistellen und Hintergrund auffüllen.';
+        ? 'Dokumenten-Flug: keine KI-Vorbereitung nötig – wähle eine Vorlage und geh zu Schritt 2.'
+        : 'Foto mit 3D-Tiefe: erst Tiefe berechnen, optional Motiv freistellen, dann Vorlage testen.';
     }
 
+    updatePresetCardsUi();
+    updateStageInfoUi();
     updateProjectChecklist();
     updateModeLine();
     camStatusFromProgress();
+  }
+
+  function updateStageInfoUi() {
+    const infoEl = el('stage-res-info');
+    if (!infoEl) return;
+    if (!activeProjectId) {
+      infoEl.textContent = 'Demo-Ansicht aktiv';
+      return;
+    }
+    const img = baseTex && baseTex.image;
+    const w = img ? (img.naturalWidth || img.width || 0) : 0;
+    const h = img ? (img.naturalHeight || img.height || 0) : 0;
+    if (w > 0 && h > 0) {
+      const smallHint = Math.max(w, h) < 1600 ? ' · klein (2× empfohlen)' : '';
+      infoEl.textContent = `${w}×${h} px${smallHint}`;
+    } else {
+      infoEl.textContent = 'Projekt aktiv';
+    }
   }
 
   modeSel.addEventListener('change', () => {
@@ -1459,7 +1562,26 @@ async function boot() {
     updateCutoutOverlay();
   }
   window.addEventListener('resize', resize);
-  el('export-resolution').addEventListener('change', updateSafeFrame);
+  // Format-Auswahl in Tab 1 bidirektional mit Export-Auflösung (Tab 4) synchronisieren
+  {
+    const aspectSel = el('aspect-preset');
+    const expResSel = el('export-resolution');
+    if (aspectSel && expResSel) {
+      aspectSel.addEventListener('change', () => {
+        if (expResSel.value !== aspectSel.value) {
+          expResSel.value = aspectSel.value;
+        }
+        updateSafeFrame();
+      });
+      expResSel.addEventListener('change', () => {
+        const v = expResSel.value;
+        aspectSel.value = (v === '1280x720') ? '1920x1080' : v;
+        updateSafeFrame();
+      });
+    } else if (expResSel) {
+      expResSel.addEventListener('change', updateSafeFrame);
+    }
+  }
 
   // ---------- Backend-Anbindung (optional; ohne Backend läuft alles offline weiter) ----------
   let activeProjectId = null;
@@ -3230,7 +3352,14 @@ async function boot() {
       e.returnValue = '';
     }
   });
-  el('btn-create-project').addEventListener('click', () => createProjectFromFile());
+  el('btn-create-project').addEventListener('click', () => {
+    const fileInput = el('backend-upload');
+    if (fileInput && fileInput.files && fileInput.files[0]) {
+      createProjectFromFile();
+    } else if (fileInput && !fileInput.disabled) {
+      fileInput.click();
+    }
+  });
   el('btn-run-depth').addEventListener('click', runDepthJob);
   el('btn-save-project').addEventListener('click', () => saveProjectToServer(el('btn-save-project')));
   {
@@ -3350,7 +3479,10 @@ async function boot() {
       state.assets.stage = stageName;
       const newStageTex = await loadServerTexture(serverFileUrl(pid, stageName));
       if (activeProjectId !== pid) { newStageTex.dispose(); return; }
-      setTextures(newStageTex, null, newStageTex.image.naturalWidth, newStageTex.image.naturalHeight);
+      if (newStageTex) {
+        setTextures(newStageTex, null, newStageTex.image.naturalWidth, newStageTex.image.naturalHeight);
+        updateStageInfoUi();
+      }
       const dims = (res.width && res.height) ? `${res.width}×${res.height} px` : '';
       const modeLabel = res.backend_used === 'onnx' ? 'KI-ONNX' : 'Lanczos4';
       setActionStatus(`Bild geschärft (${dims}, ${modeLabel} · ${timeStampHHMM()}).`, 'ok');

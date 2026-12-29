@@ -255,4 +255,53 @@ Ziel: Bestehenden Kern-Stack (`DA3MONO-LARGE` + `SAM 2.1` + `LaMa`) gezielt auf 
 - **Betroffene Dateien:** `app/workers/sdxl_inpaint_worker.py` (neu), `requirements-sdxl.txt` (neu)
 - **Verifikation:** Laufzeit- und VRAM-Check auf `cuda:1` (< 8 s, < 12 GB VRAM in `fp16`).
 
+---
+
+## Phase 8: UI/UX-Feinschliff, Workflow-Reihenfolge & Vorlagen-System (Priorität: Hoch)
+
+Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsmitarbeitenden anpassen – Vorlagen und Bildformat zuerst, kompakterer Kopfbereich, weniger Slider-Ballast und stärkere, in sich stimmige Effekt-Vorlagen.
+
+### 8.1 Kompakter Sticky-Header, Upload entschlacken & Format früh wählen
+- **Problem:**
+  1. `.sidebar-sticky` belegt ~200–230 px Höhe (Titel, Untertitel, Status, `#mode-line`, Tabs, `#action-status`, `#dirty-bar`).
+  2. In Tab 1 liegen Dropzone, manuelles `<input type="file">`, Projektname und „Projekt anlegen“ doppelt untereinander.
+  3. Das Seitenverhältnis (`16:9` / `9:16` / `1:1`) steckt erst in Tab 4 (`Export`), obwohl es den Safe-Frame für die gesamte Kamera-Einrichtung in Tab 2 bestimmt.
+- **Maßnahme:**
+  - Titel, Ampel-Status und Speichern-Button in eine kompakte Kopfzeile legen; `#mode-line` entfernen; `#action-status` ausblenden, wenn leer.
+  - Dropzone als alleinigen Haupt-Upload nutzen (Klick = Dateidialog, Drop = direkt anlegen); „Bild 2× schärfen“ kompakt in einer Bild-Info-Zeile anzeigen.
+  - Format-Auswahl (`16:9`, `9:16`, `1:1`) nach Tab 1 (oder oben in Tab 2) vorziehen und mit `#export-resolution` synchron halten.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Format in Tab 1 auf `9:16` umstellen -> Safe-Frame aktualisiert sich sofort, Tab 4 übernimmt `1080×1920`; Sticky-Header spart sichtbar Platz.
+
+### 8.2 Vorlagen-System überarbeiten, nach Tab 1 vorziehen & neue Effekt-Vorlagen
+- **Problem (Code-Audit `applyPreset`):**
+  1. Vorlagen sitzen erst in Tab 2 und überschreiben dort unangekündigt manuelle Einstellungen.
+  2. `archivar` setzt `cutout.enabled = false`, aber `highlightEnabled = true` (inkonsistent) und setzt Look-Werte (`dof`, `grain`, `vignette`, `handheld`) nicht zurück.
+  3. `siegel` hardcodet die Demo-Urkunden-Koordinaten (`x=0.635, y=0.61`) und zerstört bei echten Dokumenten einen bereits platzierten Fokus-Rahmen.
+  4. Für `Foto mit 3D-Tiefe` gibt es nur 1 sehr dezentes Preset (`Doku-Fahrt`); stärkere Kino-/Ausstellungseffekte (z. B. echter seitlicher 3D-Schwenk oder Dolly-Zoom über animiertes `fov`) fehlen.
+- **Maßnahme:**
+  - Vorlagen nach Tab 1 (direkt unter *Darstellung*, passend zum Modus gefiltert/gruppiert) vorziehen.
+  - Jede Vorlage setzt Kamera **und** Look vollständig und konsistent zurück.
+  - `siegel` („Ausschnitt-Fokus“) behält einen vorhandenen Cutout-Rahmen bei und berechnet das Kamera-`target` dynamisch aus dessen Mitte.
+  - Neue Vorlagen ergänzen:
+    - **Foto-3D:** `Doku-Fahrt` (sanfter Push-In), `Porträt-Parallax` (deutlicher seitlicher 3D-Schwenk mit Vordergrund-Ablösung), `Tiefen-Sog (Dolly-Zoom)` (gegenläufige Distanz + `fov`-Fahrt), `Lebendes Bild` (subtiles Kiosk-Atmen für Endlosschleifen).
+    - **Dokument:** `Dokument-Überflug` (schräger Tilt-Shift-Überflug ohne Kasten, konsistent ohne Highlight), `Ausschnitt-Fokus` (dynamisch auf den gewählten Rahmen).
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Alle Vorlagen auf Demo-Urkunde und echtem 3D-Foto durchklicken -> sauberer Look-Reset, dynamischer Ausschnitt-Fokus, spürbarer Dolly-Zoom- und Parallax-Effekt.
+
+### 8.3 Tab 2 & Tab 3 aufräumen (Kamera-Paare, Experten-Slider, Zeitleiste)
+- **Maßnahme:**
+  - Kamera-Block in Tab 2 paarweise gliedern (**Start:** `Ansehen` / `Übernehmen`; **Ende:** `Ansehen` / `Übernehmen`; darunter `Tauschen` / `Zurücksetzen`).
+  - `X/Y/Breite/Höhe` (Dokument) und `Randschutz / Vordergrund betonen / Hintergrundtiefe` (3D) in zugeklappte `<details>`-Blöcke verschieben.
+  - Dauer & Loop-Modus aus Tab 4 nach Tab 3 (`Look & Timing`) ziehen; `Start`/`Ende`-Labels am Scrub-Slider ergänzen; `Projekt speichern`-Fieldset in Tab 4 ins Backup-Accordion verschieben.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Durchlauf Tab 1–4 ohne überlange Scroll-Wege; `node --check web/app.js`.
+
+### 8.4 Auswahl-Modus-Feinschliff & eigene Vorlagen speichern
+- **Maßnahme:**
+  - `Rückgängig`-Button direkt in `#select-floating-bar` auf der Bühne aufnehmen; Transportleiste unten im Auswahl-Modus visuell dimmen/sperren.
+  - Optional: *Eigene Vorlage speichern / löschen* (über `localStorage` oder `config/presets.json`), damit Teams wiederkehrende Ausstellungs-Stile mit 1 Klick anwenden können.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Im Auswahl-Modus Punkt setzen und über die Bühnen-Leiste rückgängig machen; eigene Vorlage speichern, Seite neu laden und wieder anwenden.
+
 

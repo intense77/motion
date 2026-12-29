@@ -104,7 +104,28 @@
     .tab-bar { display: flex; gap: 4px; flex-wrap: wrap; }
     .tab-btn { flex: 1 1 auto; white-space: nowrap; padding: 6px 4px; }
     .tab-btn.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-    .sidebar-header { display: flex; flex-direction: column; gap: 4px; }
+    .sidebar-topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .sidebar-topbar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+    .stage-info-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: #14181e; font-size: 12px; color: var(--muted); }
+    .stage-info-row button { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+    .preset-list { display: flex; flex-direction: column; gap: 6px; }
+    .preset-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      text-align: left;
+      padding: 8px 10px;
+      background: #14181e;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      width: 100%;
+    }
+    .preset-card:hover { border-color: var(--accent); background: #1d222b; }
+    .preset-card.is-active { border-color: var(--accent); background: rgba(217, 160, 67, 0.14); }
+    .preset-card-title { font-size: 13px; font-weight: 600; color: var(--text); }
+    .preset-card.is-active .preset-card-title { color: var(--accent); }
+    .preset-card-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; font-weight: 400; }
     .tab-panel { display: flex; flex-direction: column; gap: 14px; }
     .btn-block { width: 100%; }
     .dimmed { opacity: 0.55; }
@@ -423,14 +444,14 @@
     .status-line.error { color: var(--danger); }
     .status-line.warning { color: var(--accent); }
     #action-status {
-      min-height: 1.35em;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 500;
-      padding: 6px 8px;
+      padding: 5px 8px;
       border-radius: 4px;
       border-left: 3px solid transparent;
       word-break: break-word;
     }
+    #action-status:empty { display: none; }
     #action-status.ok { border-left-color: var(--success); background: rgba(111, 207, 139, 0.10); color: var(--success); }
     #action-status.busy { border-left-color: var(--accent); background: rgba(217, 160, 67, 0.10); color: var(--accent); }
     #action-status.warning { border-left-color: var(--warn); background: rgba(240, 180, 41, 0.10); color: var(--warn); }
@@ -442,23 +463,18 @@
       font-weight: 600;
     }
     .dirty-bar {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 5px 8px;
-      border-radius: 6px;
-      background: rgba(240, 180, 41, 0.12);
-      border: 1px solid var(--warn);
+      gap: 6px;
     }
-    .dirty-bar button { padding: 3px 10px; font-size: 12px; }
+    .dirty-bar button { padding: 3px 9px; font-size: 12px; }
     .dirty-badge {
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 600;
       color: #1a1408;
       background: var(--warn);
       border-radius: 999px;
-      padding: 2px 10px;
+      padding: 1px 7px;
       white-space: nowrap;
     }
     .dropzone {
@@ -555,11 +571,15 @@
   <div class="layout">
     <aside>
       <div class="sidebar-sticky">
-      <div class="sidebar-header">
+      <div class="sidebar-topbar">
         <h1>docu-motion</h1>
-        <p class="subtitle">Bilder &amp; Dokumente sanft in Bewegung setzen</p>
-        <div id="backend-status" class="status-line">Verbindung wird geprüft …</div>
-        <div id="mode-line" class="status-line"></div>
+        <div class="sidebar-topbar-right">
+          <div id="backend-status" class="status-line">Prüfe …</div>
+          <div id="dirty-bar" class="dirty-bar hidden">
+            <span id="dirty-badge" class="dirty-badge">●</span>
+            <button type="button" id="btn-save-quick" class="primary">Speichern</button>
+          </div>
+        </div>
       </div>
 
       <nav class="tab-bar">
@@ -570,10 +590,6 @@
       </nav>
 
       <div id="action-status" class="status-line"></div>
-      <div id="dirty-bar" class="dirty-bar hidden">
-        <span id="dirty-badge" class="dirty-badge">● Ungespeichert</span>
-        <button type="button" id="btn-save-quick" class="primary">Jetzt speichern</button>
-      </div>
       </div><!-- /.sidebar-sticky -->
 
       <section id="tab-source" class="tab-panel">
@@ -600,33 +616,77 @@
           <button type="button" id="btn-delete-confirm" class="danger-outline">Ja, löschen</button>
           <button type="button" id="btn-delete-cancel">Abbrechen</button>
         </div>
-        <div id="upload-dropzone" class="dropzone is-disabled" role="button" tabindex="0" aria-label="Bild hierher ziehen oder klicken zum Auswählen">
-          <strong>Bild hierher ziehen</strong>
-          <small>oder klicken · PNG, JPG, WebP</small>
+        <div id="upload-dropzone" class="dropzone is-disabled" role="button" tabindex="0" aria-label="Neues Bild hierher ziehen oder klicken zum Auswählen">
+          <strong>Neues Bild hierher ziehen oder klicken</strong>
+          <small>PNG, JPG, WebP – legt direkt ein Projekt an</small>
         </div>
-        <label>
-          Oder Datei manuell wählen
-          <input id="backend-upload" type="file" accept="image/*" disabled />
-        </label>
-        <label>
-          Projektname (optional)
-          <input id="backend-project-name" type="text" placeholder="z. B. Siegel 1848" disabled />
-        </label>
-        <button type="button" id="btn-create-project" class="btn-block" disabled>Projekt anlegen</button>
-        <button type="button" id="btn-upscale-stage" class="btn-block" disabled>Bild 2× schärfen (Archiv-Scan)</button>
+        <input id="backend-upload" type="file" accept="image/*" class="hidden" disabled />
+        <details id="new-project-details">
+          <summary>Mit eigenem Projektnamen hochladen …</summary>
+          <label>
+            Projektname
+            <input id="backend-project-name" type="text" placeholder="z. B. Siegel 1848" disabled />
+          </label>
+          <button type="button" id="btn-create-project" class="btn-block" disabled>Datei wählen &amp; anlegen</button>
+        </details>
+        <div id="stage-info-row" class="stage-info-row">
+          <span id="stage-res-info">Kein Projekt aktiv</span>
+          <button type="button" id="btn-upscale-stage" title="Für kleine historische Scans (< 1600 px): verdoppelt die Bühnen-Auflösung, das Original bleibt unverändert." disabled>2× schärfen</button>
+        </div>
         <div id="project-checklist" class="checklist" aria-label="Projekt-Fortschritt"></div>
       </fieldset>
 
       <fieldset id="mode-fieldset">
-        <legend>Darstellung</legend>
+        <legend>Darstellung &amp; Format</legend>
         <label>
           Was möchtest du erstellen?
           <select id="mode">
-            <option value="document">Dokumenten-Flug (Ausschnitt hervorheben)</option>
-            <option value="photo_parallax">Foto mit 3D-Tiefe</option>
+            <option value="document">Dokumenten-Flug (Brief, Urkunde, Karte)</option>
+            <option value="photo_parallax">Foto mit 3D-Tiefe (Porträt, Szene, Gemälde)</option>
           </select>
         </label>
-        <p id="mode-help" class="control-help">Dokumenten-Flug: ein Bereich schwebt hervorgehoben vor dem Blatt. Foto mit 3D-Tiefe: das ganze Bild bewegt sich räumlich.</p>
+        <p id="mode-help" class="control-help">Dokumenten-Flug: hebt Stellen auf einem Blatt hervor oder gleitet darüber. Foto mit 3D-Tiefe: das ganze Bild bewegt sich räumlich.</p>
+        <label>
+          Video-Format (bestimmt den Bildrahmen)
+          <select id="aspect-preset">
+            <option value="1920x1080" selected>Querformat 16:9 (Ausstellung, Monitor, YouTube)</option>
+            <option value="1080x1920">Hochkant 9:16 (Smartphone, Social Media)</option>
+            <option value="1080x1080">Quadrat 1:1 (Feed, Kiosk-Kachel)</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <fieldset id="presets-fieldset">
+        <legend>Stil-Vorlage wählen (Startpunkt)</legend>
+        <p class="control-help">Wähle zuerst eine passende Bewegung – alle Regler in Schritt 2 &amp; 3 kannst du danach frei anpassen.</p>
+        <div id="presets-doc" class="preset-list">
+          <button type="button" class="preset-card" data-preset="doc_flyover">
+            <span class="preset-card-title">Dokument-Überflug</span>
+            <span class="preset-card-desc">Schräger, weicher Flug über das ganze Blatt – ideal für Briefe, Karten &amp; Urkunden ohne Kasten.</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="siegel">
+            <span class="preset-card-title">Ausschnitt-Fokus</span>
+            <span class="preset-card-desc">Hebt deinen gewählten Fokus-Rahmen schwebend hervor – ideal für Siegel, Stempel &amp; Unterschriften.</span>
+          </button>
+        </div>
+        <div id="presets-photo" class="preset-list hidden">
+          <button type="button" class="preset-card" data-preset="pushin">
+            <span class="preset-card-title">Doku-Fahrt (Standard)</span>
+            <span class="preset-card-desc">Ruhiges, dezentes Heranfahren – funktioniert bei fast jedem historischen Foto.</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="portrait_parallax">
+            <span class="preset-card-title">Porträt-Parallax (starker 3D-Effekt)</span>
+            <span class="preset-card-desc">Deutlicher seitlicher Schwenk – löst Personen, Statuen &amp; freigestellte Motive stark vom Hintergrund.</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="dolly_zoom">
+            <span class="preset-card-title">Tiefen-Sog (Dolly-Zoom)</span>
+            <span class="preset-card-desc">Motiv bleibt groß, Hintergrund zieht sich dramatisch auf – Kino-Effekt für markante Hauptmotive.</span>
+          </button>
+          <button type="button" class="preset-card" data-preset="living_photo">
+            <span class="preset-card-title">Lebendes Bild (Kiosk-Loop)</span>
+            <span class="preset-card-desc">Ganz sanftes Pendeln &amp; Atmen – ideal für Endlosschleifen auf Ausstellungsmonitoren.</span>
+          </button>
+        </div>
       </fieldset>
 
       <fieldset id="depth-fieldset">
@@ -746,16 +806,6 @@
       </section>
 
       <section id="tab-focus" class="tab-panel hidden">
-        <fieldset>
-          <legend>Presets</legend>
-          <div class="btn-grid-3">
-            <button type="button" data-preset="archivar" title="Ruhiger, weiter Blick, der langsam auf das Dokument zufährt.">Archivar</button>
-            <button type="button" data-preset="siegel" title="Fährt direkt auf Siegel/Highlight zu und bleibt dort.">Siegel-Fokus</button>
-            <button type="button" data-preset="pushin" title="Ruhige Dokumentar-Kamerafahrt mit sanftem Push-In und dezenter Tiefe.">Doku-Fahrt</button>
-          </div>
-          <p class="control-help">Presets setzen Kamera-Fahrplan und Look auf einen abgestimmten Zustand zurück.</p>
-        </fieldset>
-
       <fieldset id="panel-doc">
         <legend>Ausschnitt &amp; Highlight</legend>
         <label class="row-inline">
