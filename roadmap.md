@@ -1,14 +1,16 @@
 # docu-motion – Audit-Roadmap
 
-Stand: 2026-12-28 · Basis: Vollständiges Code-Audit (`app/`, `config/`, `web/`, `start.sh`, `AGENTS.md`, `struktur.md`).
+Stand: 2026-12-29 · Basis: Vollständiges Code-Audit (`app/`, `config/`, `web/`, `start.sh`, `AGENTS.md`, `struktur.md`).
+
+Status-Legende: `✅` erledigt · `🟡` teilweise erledigt · `⬜` offen
 
 Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in **1–2 Dateien** isoliert umgesetzt und gezielt verifiziert werden können.
 
 ---
 
-## Phase 1: Kritische Bugfixes & Konsistenz (Priorität: Hoch)
+## ✅ Phase 1: Kritische Bugfixes & Konsistenz (Priorität: Hoch · Commit `6e6cc8e`)
 
-### 1.1 Vektorpfad-Darstellung & CSS-Styling reparieren
+### ✅ 1.1 Vektorpfad-Darstellung & CSS-Styling reparieren
 - **Problem:**
   1. `web/vector-paths.js`: `toCanvasPx()` übernimmt `sharp` nicht -> spitze Ecken werden im Canvas nie als Rauten gezeichnet und in `traceClosedPath()` trotzdem abgerundet (abweichend vom Backend).
   2. `web/vector-paths.js`: Fallback-Name `'Pfad ' + paths.length + 1` erzeugt `'Pfad 01'`, `'Pfad 11'` statt `'Pfad 1'`, `'Pfad 2'`.
@@ -16,19 +18,19 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 - **Betroffene Dateien:** `web/vector-paths.js`, `web/index.html`
 - **Verifikation:** Pfad zeichnen, Punkt per Doppelklick auf spitz umschalten (Raute + harte Ecke sichtbar), Pfadliste im Sidebar prüfen.
 
-### 1.2 `av1_nvenc`-Support im Exporter ergänzen (Museum-Profil / Ada `sm_89`)
+### ✅ 1.2 `av1_nvenc`-Support im Exporter ergänzen (Museum-Profil / Ada `sm_89`)
 - **Problem:** `config/profiles.yaml` und `app/hardware.py` geben `av1_nvenc` frei, `app/render_export.py` wirft aber `ValueError` (kein Fallback auf `libx264`, da nur `RuntimeError` gefangen wird).
 - **Maßnahme:** `av1_nvenc` in `_NVENC_ENCODERS` aufnehmen (oder bei unbekanntem Encoder sauber auf `fallback_encoder` zurückfallen).
 - **Betroffene Dateien:** `app/render_export.py`
 - **Verifikation:** `.venv/bin/python -m app.render_export --selftest --output /tmp/dm_test.mp4`
 
-### 1.3 Dilate-Radius zwischen Inpaint-Worker und Live-Vorschau angleichen
+### ✅ 1.3 Dilate-Radius zwischen Inpaint-Worker und Live-Vorschau angleichen
 - **Problem:** `app/workers/inpaint_worker.py` nutzt `cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate, dilate))` (Durchmesser = `dilate`, Radius ≈ `dilate/2`), während die Live-Vorschau in `web/app.js` `dilate` als Radius behandelt (Vorschau wirkt doppelt so breit wie das Ergebnis).
 - **Maßnahme:** Kernelgröße auf `2 * dilate + 1` umstellen (analog zu `morph_mask` in `app/main.py`) und Doku/Slider-Range prüfen.
 - **Betroffene Dateien:** `app/workers/inpaint_worker.py`
 - **Verifikation:** `.venv/bin/python -m app.workers.inpaint_worker --help` + Testlauf mit bekanntem `dilate`-Wert.
 
-### 1.4 `PUT /api/projects/{id}`: `null`-Assets & `device`-Validierung korrigieren
+### ✅ 1.4 `PUT /api/projects/{id}`: `null`-Assets & `device`-Validierung korrigieren
 - **Problem:**
   1. `_sanitize_asset_name(None)` liefert den String `"null"` statt `None` zu belassen bzw. zu entfernen.
   2. `device` aus dem JSON-Body in `/depth`, `/segment`, `/inpaint` wird ungeprüft an Subprozesse durchgereicht.
@@ -36,7 +38,7 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 - **Betroffene Dateien:** `app/main.py`
 - **Verifikation:** Gezielte API-Requests mit `{"assets": {"depth": null}}` und ungültigem `device`.
 
-### 1.5 `projectDirty`-Tracking & Standardwerte im Frontend vereinheitlichen
+### ✅ 1.5 `projectDirty`-Tracking & Standardwerte im Frontend vereinheitlichen
 - **Problem:**
   1. Änderungen an Cutout-Slidern, Cutout-Overlay-Drag, Dauer, `handheld` und Presets setzen `projectDirty` nicht.
   2. `btn-export-json` exportiert `vector_mask`, `name` und Layer-Assets nicht vollständig.
@@ -47,9 +49,9 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 
 ---
 
-## Phase 2: Robustheit, Sicherheit & Kiosk-Betrieb (Priorität: Hoch–Mittel)
+## ✅ Phase 2: Robustheit, Sicherheit & Kiosk-Betrieb (Priorität: Hoch–Mittel · Commit `3fd56cd`)
 
-### 2.1 Subprozess-Timeouts & sichere atomare Writes im Backend
+### ✅ 2.1 Subprozess-Timeouts & sichere atomare Writes im Backend
 - **Problem:**
   1. `await proc.communicate()` bei `depth_worker`, `sam_worker`, `inpaint_worker` hat kein Timeout – ein hängender CUDA-Worker blockiert `_device_lock` dauerhaft.
   2. `_atomic_write_json` sowie `mask.png.tmp` / `mask_base.png.tmp` nutzen feste Temp-Namen statt eindeutiger Namen (`uuid4`), was bei parallelen Requests zu Race Conditions führt.
@@ -57,7 +59,7 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 - **Betroffene Dateien:** `app/main.py`
 - **Verifikation:** Simulierter Worker-Timeout gibt Lock sauber frei; parallele `PUT`-Requests korrumpieren `project.json` nicht.
 
-### 2.2 Upload-Limit & Aufräumen verwaister Export-Ordner
+### ✅ 2.2 Upload-Limit & Aufräumen verwaister Export-Ordner
 - **Problem:**
   1. `POST /api/projects` liest komplette Uploads ohne Größenlimit in den RAM (Risiko auf `museum` mit 16 GB RAM).
   2. Abgebrochene Exports (Tab geschlossen/Crash) hinterlassen `_export_<id>/`-Ordner mit potenziell Hunderten PNG-Frames dauerhaft auf der Platte.
@@ -65,7 +67,7 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 - **Betroffene Dateien:** `app/main.py`
 - **Verifikation:** Übergroßer Upload -> HTTP 413; Dummy-`_export_*`-Ordner mit altem mtime wird beim Start entfernt.
 
-### 2.3 Projekt- und Export-Verwaltung (Löschen / Übersicht)
+### ✅ 2.3 Projekt- und Export-Verwaltung (Löschen / Übersicht)
 - **Problem:** Im Kiosk- und Dauereinsatz wachsen `projects/` und `exports/` unbegrenzt; es gibt weder `DELETE /api/projects/{id}` noch eine Liste/Löschfunktion für `exports/`.
 - **Maßnahme:** Endpunkte `DELETE /api/projects/{project_id}`, `GET /api/exports` und `DELETE /api/exports/{filename}` ergänzen (pfadgesichert, Lock-bewusst) und im UI sparsam anbinden.
 - **Betroffene Dateien:** `app/main.py`, später `web/index.html` + `web/app.js`
@@ -73,21 +75,21 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 
 ---
 
-## Phase 3: Hardware-Profile & KI-Pipeline vervollständigen (Priorität: Mittel)
+## ✅ Phase 3: Hardware-Profile & KI-Pipeline vervollständigen (Priorität: Mittel · Commit `a74c222`)
 
-### 3.1 `models_dir` in allen Workern einheitlich aus `hardware.py` auflösen
+### ✅ 3.1 `models_dir` in allen Workern einheitlich aus `hardware.py` auflösen
 - **Problem:** Nur `depth_worker.py` liest `profile.models_dir`; `sam_worker.py` und `inpaint_worker.py` hardcoden `REPO_ROOT / "models"`.
 - **Maßnahme:** Einheitliche Auflösung über `resolve_profile().models_dir` (mit Fallback auf `REPO_ROOT / "models"`).
 - **Betroffene Dateien:** `app/workers/sam_worker.py`, `app/workers/inpaint_worker.py`
 - **Verifikation:** CLI-Testlauf beider Worker mit `--help` und lokalem Modellpfad.
 
-### 3.2 LaMa-Inpainting: ONNX-Support & OpenCV-Fallback (Offline / Museum)
+### ✅ 3.2 LaMa-Inpainting: ONNX-Support & OpenCV-Fallback (Offline / Museum)
 - **Problem:** `AGENTS.md` bevorzugt `safetensors`/ONNX statt Pickle-Dateien für LaMa und nennt `LaMa`/`OpenCV` für `museum`. Aktuell unterstützt `inpaint_worker.py` ausschließlich TorchScript (`big-lama.pt`) und bricht ohne Modell mit Exit-Code 2 ab.
 - **Maßnahme:** Optionales `--backend auto|lama_onnx|lama_ts|opencv` in `inpaint_worker.py` (analog zu `depth_worker.py`): ONNX-Session bevorzugt, TorchScript als Bestandspfad, `cv2.inpaint` (Telea/NS) als leichter Offline-Fallback.
 - **Betroffene Dateien:** `app/workers/inpaint_worker.py`
 - **Verifikation:** `.venv/bin/python -m app.workers.inpaint_worker ... --backend opencv` + Bestandstest mit `big-lama.pt`.
 
-### 3.3 `workstation`-Profil: `warm_worker` & Dual-GPU (`cuda:0` / `cuda:1`)
+### ✅ 3.3 `workstation`-Profil: `warm_worker` & Dual-GPU (`cuda:0` / `cuda:1`)
 - **Problem:** `config/profiles.yaml` definiert `execution_mode: warm_worker`, `keep_models_warm: true` und `batch_device: "cuda:1"` für die Z8 G4, im Backend laufen jedoch alle Jobs als kalter Subprozess auf `cuda:0`.
 - **Maßnahme:**
   1. Langlebige Worker-Prozesse (stdin/stdout-JSON-Lines oder lokaler IPC-Channel) für `execution_mode == "warm_worker"`, während `museum` strikt bei `subprocess` bleibt.
@@ -97,9 +99,9 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 
 ---
 
-## Phase 4: Tests, Modularisierung & Projekt-Hygiene (Priorität: Mittel–Niedrig)
+## 🟡 Phase 4: Tests, Modularisierung & Projekt-Hygiene (Priorität: Mittel–Niedrig · Commit `71dd173`)
 
-### 4.1 Automatisierte Test-Suite (`tests/`) aufbauen
+### ✅ 4.1 Automatisierte Test-Suite (`tests/`) aufbauen
 - **Problem:** Keine automatisierten Tests vorhanden – Regressionen in Validierung, Path-Traversal-Schutz, Loop-Mathematik oder Profilauflösung werden nur manuell bemerkt.
 - **Maßnahme:** Schlanke `pytest`-Suite (läuft offline, ohne GPU/Modelle mit `dummy`-Backend und `TestClient`):
   - `tests/test_hardware.py` (Profile `museum`/`workstation`/`cpu_fallback`, `sm_75` vs. `sm_89`, Encoder-Fallback)
@@ -108,25 +110,25 @@ Alle Arbeitspakete sind so geschnitten, dass sie gemäß `AGENTS.md` jeweils in 
 - **Betroffene Dateien:** `tests/` (neu)
 - **Verifikation:** `.venv/bin/pytest -q`
 
-### 4.2 `app/main.py` und `web/app.js` schrittweise entkoppeln
+### ⬜ 4.2 `app/main.py` und `web/app.js` schrittweise entkoppeln
 - **Problem:** `app/main.py` (1.631 Zeilen) und `web/app.js` (3.281 Zeilen) bündeln viele Verantwortlichkeiten in Einzeldateien, was gezielte Edits erschwert.
 - **Maßnahme (inkrementell, nach Bedarf):**
   - Backend: FastAPI-Router aufteilen (`app/routers/projects.py`, `app/routers/masks.py`, `app/routers/export.py`, `app/storage.py`).
   - Frontend (nach Vorbild von `web/vector-paths.js`): ES-Module ohne Build-Step auslagern (`web/api.js`, `web/stage.js`, `web/export.js`, `web/selection.js`).
 - **Verifikation:** Smoke-Test aller API-Routen und Stage-Vorschau im Browser.
 
-### 4.3 Kleinere Hygiene- & Konfigurations-Punkte
-- Untracked Dummy-Datei `Leeres Dokument.txt` entfernen und `struktur.md` + `roadmap.md` einchecken.
-- Port in `app/main.py` (`__main__`: `8092`) an `start.sh` (`8091`) angleichen.
-- Falls Mehrsprachigkeit geplant ist (Verweis auf `locales/` in `AGENTS.md`): UI-Strings zentral auslagern; andernfalls Hinweis in `AGENTS.md` präzisieren.
+### 🟡 4.3 Kleinere Hygiene- & Konfigurations-Punkte
+- ✅ Untracked Dummy-Datei `Leeres Dokument.txt` entfernen und `struktur.md` + `roadmap.md` einchecken.
+- ✅ Port in `app/main.py` (`__main__`: `8092`) an `start.sh` (`8091`) angleichen.
+- ⬜ Falls Mehrsprachigkeit geplant ist (Verweis auf `locales/` in `AGENTS.md`): UI-Strings zentral auslagern; andernfalls Hinweis in `AGENTS.md` präzisieren.
 
 ---
 
-## Phase 5: UI/UX für weniger technikaffine Personen & Funktions-Feinschliff (Priorität: Hoch–Mittel)
+## ✅ Phase 5: UI/UX für weniger technikaffine Personen & Funktions-Feinschliff (Priorität: Hoch–Mittel · Commit `75f1723`)
 
 Ziel: Die technisch bereits sehr starke Engine so verpacken, dass auch Museumsmitarbeitende, Archivar:innen oder Redakteur:innen ohne Vorwissen in 3–4 klaren Schritten zum fertigen Video kommen.
 
-### 5.1 Alltagssprache, aufgeräumter Kopfbereich & Experten-Accordion
+### ✅ 5.1 Alltagssprache, aufgeräumter Kopfbereich & Experten-Accordion
 - **Problem:** Der Sidebar-Kopf zeigt Entwickler-Infos (`Three.js-Stage`, `warm_worker`, `h264_nvenc`); Slider zeigen rohe Shader-Floats (`0.065 · 30 %`); Fachbegriffe wie `2.5D-Parallax`, `DoF`, `CRF/CQ`, `Keyframe`, `project.json` wirken abschreckend.
 - **Maßnahme:**
   - Kopfbereich auf einfachen Ampel-Status reduzieren (`● Bereit` / `● Offline-Modus`) und technische Systeminfos in ein eingeklapptes `<details>Systeminfo</details>` verschieben.
@@ -135,7 +137,7 @@ Ziel: Die technisch bereits sehr starke Engine so verpacken, dass auch Museumsmi
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Durchgang aller 4 Tabs im Browser ohne Fachjargon im Hauptfluss.
 
-### 5.2 Geführter Ablauf (Modus zuerst, Kontext-Sichtbarkeit, „Weiter →“ & Checkliste)
+### ✅ 5.2 Geführter Ablauf (Modus zuerst, Kontext-Sichtbarkeit, „Weiter →“ & Checkliste)
 - **Problem:** Die Wahl des Darstellungsmodus (`Dokument` vs. `Foto-3D`) steht ganz unten in Tab 1, obwohl sie bestimmt, ob Tiefe & Freistellen überhaupt nötig sind. Es fehlt ein sichtbarer Fortschritt („Was ist erledigt, was fehlt noch?“) und ein „Weiter“-Button zum nächsten Tab.
 - **Maßnahme:**
   - Moduswahl („Dokument hervorheben“ vs. „Foto räumlich bewegen“) nach oben in Tab 1 direkt unter die Bildauswahl ziehen; im Dokumenten-Modus die Foto-KI-Blöcke (Tiefe, Freistellen) automatisch einklappen/ausblenden.
@@ -143,7 +145,7 @@ Ziel: Die technisch bereits sehr starke Engine so verpacken, dass auch Museumsmi
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Modus wechseln -> nicht benötigte KI-Blöcke verschwinden; Schritt-für-Schritt-Durchlauf ohne Scroll-Suche.
 
-### 5.3 Direktspeichern / Auto-Save & Drag-and-Drop-Upload
+### ✅ 5.3 Direktspeichern / Auto-Save & Drag-and-Drop-Upload
 - **Problem:** Das Badge `● Ungespeichert` ist oben sichtbar, der zugehörige Button „Projekt auf Server speichern“ liegt aber versteckt in Tab 4. Bild-Upload erfordert 2 getrennte Schritte (Datei wählen + Button klicken) ohne Drag & Drop.
 - **Maßnahme:**
   - Klickbaren „Speichern“-Button direkt neben `● Ungespeichert` in die Sticky-Leiste setzen (oder optionales Auto-Save nach 2 s Inaktivität).
@@ -151,7 +153,7 @@ Ziel: Die technisch bereits sehr starke Engine so verpacken, dass auch Museumsmi
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Bild per Drag & Drop ablegen -> Projekt wird angelegt; Änderung in Tab 2 direkt über Sticky-Header speicherbar.
 
-### 5.4 Einfacherer Auswahl-Modus (Freistellen) & Bühnen-Bedienung
+### ✅ 5.4 Einfacherer Auswahl-Modus (Freistellen) & Bühnen-Bedienung
 - **Problem:** Das `Motiv freistellen`-Fieldset enthält 15+ Steuerelemente auf einmal; auf der Auswahl-Bühne fehlt ein direkter „Fertig“-Button. In der 3D-Vorschau fehlen Zoom-Buttons (`+`/`−`), „Start ↔ Ende tauschen“ und `Leertaste` für Play/Pause.
 - **Maßnahme:**
   - Freistell-Bereich auf den 3-Schritt-Kern straffen (`Auswahl öffnen` → `Motiv freistellen` → `Hintergrund auffüllen`); Feinwerkzeuge (Vektorpfad, Maskenfarbe, Ansicht, Morph, Dilate/Feather) in ein aufklappbares „Feinkorrektur“-Panel legen.
@@ -160,7 +162,7 @@ Ziel: Die technisch bereits sehr starke Engine so verpacken, dass auch Museumsmi
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Tastatursteuerung (`Space`, `Esc`), Start/Ende tauschen und Freistell-Flow im Browser prüfen.
 
-### 5.5 Projekt- & Export-Verwaltung im UI (Anbindung an Phase 2.3)
+### ✅ 5.5 Projekt- & Export-Verwaltung im UI (Anbindung an Phase 2.3)
 - **Problem:** Die Backend-Endpunkte `DELETE /api/projects/{id}`, `GET /api/exports` und `DELETE /api/exports/{filename}` sind im Frontend noch nicht angebunden. Nach dem Export erscheint nur ein unscheinbarer Text-Link `Download` ohne Video-Vorschau.
 - **Maßnahme:**
   - Projekt löschen (mit Bestätigung) und Umbenennen direkt bei der Projektauswahl ergänzen.
@@ -171,11 +173,11 @@ Ziel: Die technisch bereits sehr starke Engine so verpacken, dass auch Museumsmi
 
 ---
 
-## Phase 6: Masken-Workflow, Echtzeit-SAM & Kantenqualität (Priorität: Hoch)
+## ✅ Phase 6: Masken-Workflow, Echtzeit-SAM & Kantenqualität (Priorität: Hoch · Commit `017129c`)
 
 Ziel: Schnellere, präzisere und für Laien mühelose Freistellung – optimiert für sowohl **Workstation (2× Quadro RTX 6000, 64 GB RAM)** als auch **Museum (1× RTX 2000 Ada 16 GB, 16 GB RAM)**.
 
-### 6.1 SAM-Embedding-Cache, `mask_input`-Logits & Sofort-Vorschau bei Klick
+### ✅ 6.1 SAM-Embedding-Cache, `mask_input`-Logits & Sofort-Vorschau bei Klick
 - **Problem:** `predictor.set_image(rgb)` (~85–90 % der SAM-Rechenzeit) läuft bei jedem Korrektur-Klick erneut; `mask_input=None` ignoriert vorherige Logits; Nutzer müssen nach jedem Punkt manuell „Motiv freistellen“ klicken.
 - **Maßnahme:**
   - In `app/workers/sam_worker.py`: Image-Embedding pro `(input_path, mtime, size)` im Prozess cachen (`embedding_reused: true`) sowie Low-Res-Logits (`256×256`, `mask_logits.npy`) speichern und bei Folge-Klicks als `mask_input` übergeben.
@@ -184,7 +186,7 @@ Ziel: Schnellere, präzisere und für Laien mühelose Freistellung – optimiert
 - **Betroffene Dateien:** `app/workers/sam_worker.py`, `app/worker_pool.py`, `app/main.py`, `web/index.html`, `web/app.js`
 - **Verifikation:** Unit-Tests für Logit-Dateien/Cleanup + 2. Segment-Klick auf Workstation meldet `embedding_reused: true`.
 
-### 6.2 Pinsel / Radiergummi, Zoom & Pan und Freistell-Vorschau im Auswahl-Modus
+### ✅ 6.2 Pinsel / Radiergummi, Zoom & Pan und Freistell-Vorschau im Auswahl-Modus
 - **Problem:** Kein Zoom/Pan auf `#select-overlay` für feine Details, kein intuitiver Pinsel (`+`/`−`) für kleine Randpatzer, keine Vorschau „Motiv freigestellt vor dunklem Hintergrund / Schachbrett“ und kein „Auswahl umkehren“.
 - **Maßnahme:**
   - Zoom & Pan (Mausrad / `+`/`−`, Leertaste+Ziehen) im Auswahl-Overlay.
@@ -193,7 +195,7 @@ Ziel: Schnellere, präzisere und für Laien mühelose Freistellung – optimiert
 - **Betroffene Dateien:** `app/main.py`, `web/index.html`, `web/app.js`
 - **Verifikation:** Pinselstrich & Invertieren im Overlay + Reload-Persistenz prüfen.
 
-### 6.3 1-Klick-Workflow: „Hauptmotiv automatisch erkennen“ & „Fertig & Hintergrund füllen“
+### ✅ 6.3 1-Klick-Workflow: „Hauptmotiv automatisch erkennen“ & „Fertig & Hintergrund füllen“
 - **Problem:** Nutzer müssen immer manuell eine Box ziehen und anschließend separat „Hintergrund auffüllen“ starten.
 - **Maßnahme:**
   - Wenn `depth_16bit.png` existiert: `POST /api/projects/{id}/segment/auto` leitet aus dem Vordergrund-Cluster der Tiefenkarte automatisch Start-Box/Punkte für SAM 2.1 ab (0 MB extra VRAM).
@@ -201,7 +203,7 @@ Ziel: Schnellere, präzisere und für Laien mühelose Freistellung – optimiert
 - **Betroffene Dateien:** `app/main.py`, `web/index.html`, `web/app.js`
 - **Verifikation:** 1-Klick Auto-Vorschlag auf Bild mit Tiefenkarte + nahtloser Übergang in 3D-Ansicht.
 
-### 6.4 Kantenqualität: Guided Filter (Edge-Aware Matting) & Halo-Schutz
+### ✅ 6.4 Kantenqualität: Guided Filter (Edge-Aware Matting) & Halo-Schutz
 - **Problem:** Harte Binarisierung + `MORPH_CLOSE (5 px)` schließt feine Zwischenräume und erzeugt beim Hochskalieren von `work.png` auf `stage.png` leichte Treppen oder helle Randsäume.
 - **Maßnahme:**
   - Schneller OpenCV/NumPy Guided Filter (< 30 ms CPU, 0 MB VRAM) entlang der Maskenkante gegen das RGB-Bild (optional in `stage.png`-Auflösung).
@@ -211,11 +213,11 @@ Ziel: Schnellere, präzisere und für Laien mühelose Freistellung – optimiert
 
 ---
 
-## Phase 7: KI-Modell-Stack optimieren & erweitern (Priorität: Hoch–Mittel)
+## 🟡 Phase 7: KI-Modell-Stack optimieren & erweitern (Priorität: Hoch–Mittel · Commit `9a09691`, 7.5 optional)
 
 Ziel: Bestehenden Kern-Stack (`DA3MONO-LARGE` + `SAM 2.1` + `LaMa`) gezielt auf Schärfe und Kantenqualität trimmen und nur dort um schlanke, offline-fähige, Turing-/Ada-kompatible Modelle erweitern, wo Archiv-/Museumsfotos sichtbar profitieren (`FLUX.1 Fill` für `sm_75` und `SAM 3` werden bewusst zugunsten praxisnäherer Alternativen zurückgestellt).
 
-### 7.1 Profil-Bereinigung & Quick-Wins (`DA3` `process_res` + `SAM 2.1` Profil-Präferenz)
+### ✅ 7.1 Profil-Bereinigung & Quick-Wins (`DA3` `process_res` + `SAM 2.1` Profil-Präferenz)
 - **Maßnahme:**
   1. `config/profiles.yaml` & `app/hardware.py`: `depth_process_res` (`504` auf `museum`, `756` auf `workstation`, `504` auf `cpu_fallback`), `sam_variant_preference` (`base_plus` auf `museum`, `large` auf `workstation`), `inpaint_hq_backend` (`mat` / `none`) und `enable_sdxl_inpaint` ergänzen; `enable_sam3` / `enable_flux_fill` auf `false` (Rückwärtskompatibilität erhalten, kein `FLUX.1 Fill` auf Turing `sm_75`).
   2. `app/workers/depth_worker.py`: `--process-res` (Default aus Profil) an `DepthAnything3.inference(...)` durchreichen.
@@ -225,7 +227,7 @@ Ziel: Bestehenden Kern-Stack (`DA3MONO-LARGE` + `SAM 2.1` + `LaMa`) gezielt auf 
   - Schritt B: `app/workers/depth_worker.py`, `app/workers/sam_worker.py`
 - **Verifikation:** `.venv/bin/pytest tests/test_hardware.py` + CLI-/Modultest von `depth_worker` und `sam_worker`.
 
-### 7.2 1-Klick-Freistellung & weiches Alpha mit `BiRefNet` (ONNX)
+### ✅ 7.2 1-Klick-Freistellung & weiches Alpha mit `BiRefNet` (ONNX)
 - **Maßnahme:**
   1. Schlanken Offline-Worker `app/workers/matting_worker.py` auf Basis von `BiRefNet` (ONNX Runtime, MIT-Lizenz, `models/birefnet/`) ergänzen – liefert 8-Bit-Alpha-Masken mit weichen Haar-/Baumkanten ohne Prompt (~2–3 GB VRAM, < 0,5 s, lauffähig auf `museum` & `workstation`).
   2. `POST /api/projects/{id}/segment/auto` nutzt `BiRefNet`, sofern lokal vorhanden, und fällt sonst auf die Tiefen-Heuristik + `SAM 2.1` zurück.
@@ -234,14 +236,14 @@ Ziel: Bestehenden Kern-Stack (`DA3MONO-LARGE` + `SAM 2.1` + `LaMa`) gezielt auf 
   - Schritt B: `app/main.py`, `app/worker_pool.py`
 - **Verifikation:** CLI-Test auf Porträt-/Baum-Foto (weiche Alpha-Kante ohne Halos) + Fallback-Test ohne Modell.
 
-### 7.3 Schärferes Inpainting ohne Halluzinationen: `MAT` in `inpaint_worker.py`
+### ✅ 7.3 Schärferes Inpainting ohne Halluzinationen: `MAT` in `inpaint_worker.py`
 - **Maßnahme:**
   1. `app/workers/inpaint_worker.py` um `--backend mat` (Mask-Aware Transformer, ONNX unter `models/mat/`) erweitern; `LaMa` bleibt schneller Standard.
   2. In `app/main.py` optional `quality=standard|hq` bei `POST /api/projects/{id}/inpaint` (`standard` = LaMa auf `interactive_device`, `hq` = `MAT` bzw. auf Workstation `batch_device` `cuda:1` mit höherem `max_side`, z. B. `2048`).
 - **Betroffene Dateien:** `app/workers/inpaint_worker.py`, `app/main.py`
 - **Verifikation:** Direktvergleich `LaMa` vs. `MAT` auf Foto mit großer verdeckter Architekturfläche (> 25 % Maskenanteil).
 
-### 7.4 Optionaler Archiv-Upscaler (2× ONNX) für kleine historische Scans
+### ✅ 7.4 Optionaler Archiv-Upscaler (2× ONNX) für kleine historische Scans
 - **Maßnahme:**
   1. Offline-Worker `app/workers/upscale_worker.py` (ONNX Runtime mit Tiling gegen RAM-/VRAM-Peaks auf `museum`, Modelle unter `models/upscale/`, z. B. `realesrgan-x2.onnx` / `swinir-x2.onnx`).
   2. `POST /api/projects/{id}/upscale` erzeugt eine 2×-`stage.png` bei unverändertem `original.*`; im UI nur bei kleinen Scans (< 1600 px) anbieten.
@@ -250,18 +252,18 @@ Ziel: Bestehenden Kern-Stack (`DA3MONO-LARGE` + `SAM 2.1` + `LaMa`) gezielt auf 
   - Schritt B: `app/main.py` (später `web/index.html` + `web/app.js`)
 - **Verifikation:** 800×600-Scan -> `stage.png` 1600×1200, `original.*` unverändert, RAM-Peak auf `museum` prüfen.
 
-### 7.5 Optional (nur Workstation `cuda:1`): `SDXL Inpainting` (`fp16`) als Experten-Fallback
+### ⬜ 7.5 Optional (nur Workstation `cuda:1`): `SDXL Inpainting` (`fp16`) als Experten-Fallback
 - **Maßnahme:** Nur umsetzen, falls `LaMa` + `MAT` bei extrem großen Lücken nicht ausreichen. Isolierter Worker `app/workers/sdxl_inpaint_worker.py` mit eigener `requirements-sdxl.txt`, strikt nur bei `enable_sdxl_inpaint: true` auf `cuda:1` (nativ `fp16` auf Turing `sm_75`, kein Offload), im UI klar als *„KI-Ergänzung (generativ)“* markiert.
 - **Betroffene Dateien:** `app/workers/sdxl_inpaint_worker.py` (neu), `requirements-sdxl.txt` (neu)
 - **Verifikation:** Laufzeit- und VRAM-Check auf `cuda:1` (< 8 s, < 12 GB VRAM in `fp16`).
 
 ---
 
-## Phase 8: UI/UX-Feinschliff, Workflow-Reihenfolge & Vorlagen-System (Priorität: Hoch)
+## 🟡 Phase 8: UI/UX-Feinschliff, Workflow-Reihenfolge & Vorlagen-System (Priorität: Hoch · 8.1+8.2 in `468b645`)
 
 Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsmitarbeitenden anpassen – Vorlagen und Bildformat zuerst, kompakterer Kopfbereich, weniger Slider-Ballast und stärkere, in sich stimmige Effekt-Vorlagen.
 
-### 8.1 Kompakter Sticky-Header, Upload entschlacken & Format früh wählen
+### ✅ 8.1 Kompakter Sticky-Header, Upload entschlacken & Format früh wählen
 - **Problem:**
   1. `.sidebar-sticky` belegt ~200–230 px Höhe (Titel, Untertitel, Status, `#mode-line`, Tabs, `#action-status`, `#dirty-bar`).
   2. In Tab 1 liegen Dropzone, manuelles `<input type="file">`, Projektname und „Projekt anlegen“ doppelt untereinander.
@@ -273,7 +275,7 @@ Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsm
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Format in Tab 1 auf `9:16` umstellen -> Safe-Frame aktualisiert sich sofort, Tab 4 übernimmt `1080×1920`; Sticky-Header spart sichtbar Platz.
 
-### 8.2 Vorlagen-System überarbeiten, nach Tab 1 vorziehen & neue Effekt-Vorlagen
+### ✅ 8.2 Vorlagen-System überarbeiten, nach Tab 1 vorziehen & neue Effekt-Vorlagen
 - **Problem (Code-Audit `applyPreset`):**
   1. Vorlagen sitzen erst in Tab 2 und überschreiben dort unangekündigt manuelle Einstellungen.
   2. `archivar` setzt `cutout.enabled = false`, aber `highlightEnabled = true` (inkonsistent) und setzt Look-Werte (`dof`, `grain`, `vignette`, `handheld`) nicht zurück.
@@ -289,7 +291,7 @@ Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsm
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Alle Vorlagen auf Demo-Urkunde und echtem 3D-Foto durchklicken -> sauberer Look-Reset, dynamischer Ausschnitt-Fokus, spürbarer Dolly-Zoom- und Parallax-Effekt.
 
-### 8.3 Tab 2 & Tab 3 aufräumen (Kamera-Paare, Experten-Slider, Zeitleiste)
+### ⬜ 8.3 Tab 2 & Tab 3 aufräumen (Kamera-Paare, Experten-Slider, Zeitleiste)
 - **Maßnahme:**
   - Kamera-Block in Tab 2 paarweise gliedern (**Start:** `Ansehen` / `Übernehmen`; **Ende:** `Ansehen` / `Übernehmen`; darunter `Tauschen` / `Zurücksetzen`).
   - `X/Y/Breite/Höhe` (Dokument) und `Randschutz / Vordergrund betonen / Hintergrundtiefe` (3D) in zugeklappte `<details>`-Blöcke verschieben.
@@ -297,11 +299,143 @@ Ziel: Arbeitsfluss an die natürliche Denkweise von Redakteur:innen und Museumsm
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Durchlauf Tab 1–4 ohne überlange Scroll-Wege; `node --check web/app.js`.
 
-### 8.4 Auswahl-Modus-Feinschliff & eigene Vorlagen speichern
+### ⬜ 8.4 Auswahl-Modus-Feinschliff & eigene Vorlagen speichern
 - **Maßnahme:**
   - `Rückgängig`-Button direkt in `#select-floating-bar` auf der Bühne aufnehmen; Transportleiste unten im Auswahl-Modus visuell dimmen/sperren.
   - Optional: *Eigene Vorlage speichern / löschen* (über `localStorage` oder `config/presets.json`), damit Teams wiederkehrende Ausstellungs-Stile mit 1 Klick anwenden können.
 - **Betroffene Dateien:** `web/index.html`, `web/app.js`
 - **Verifikation:** Im Auswahl-Modus Punkt setzen und über die Bühnen-Leiste rückgängig machen; eigene Vorlage speichern, Seite neu laden und wieder anwenden.
+
+---
+
+## ⬜ Phase 9: Historische Briefe & Dokument-Animationen (Perspektive · Priorität: Mittel–Niedrig)
+
+Ziel: Den Dokument-Modus um 100 % originalgetreue, offline-fähige Brief- und Text-Animationen erweitern – ohne generative Halluzinationen, lauffähig auf `museum` und `workstation`.
+
+### ⬜ 9.1 Tinte-/Papier-Trennung & Zeitkarte (`handwriting_worker.py`)
+- **Maßnahme:**
+  1. Schlanken Offline-Worker `app/workers/handwriting_worker.py` (OpenCV/NumPy, 0 MB VRAM, optional `LaMa`/`MAT` bei starken Flecken/Falten) erstellen: trennt Tinte vom Papier (`ink_mask.png`), erzeugt authentisches leeres Originalpapier (`paper_clean.png`) und berechnet eine Graustufen-Zeitkarte (`reveal_map.png`) für zeilen- und wortweisen Schreibfluss (mit schrägem Schreibwinkel, optional auf einen gewählten Absatz/Ausschnitt begrenzt).
+  2. API-Endpunkt `POST /api/projects/{id}/handwriting` (Parameter: `roi`, `sensitivity`, `angle`) ergänzt die relativen Asset-Pfade in `project.json`; Korrekturen bei durchscheinender Rückseitenschrift (Bleed-through) nutzen den Masken-Pinsel aus Phase 6.2.
+- **Betroffene Dateien:**
+  - Schritt A: `app/workers/handwriting_worker.py` (neu)
+  - Schritt B: `app/main.py`
+- **Verifikation:** CLI-Test auf historischem Brief-Scan -> `paper_clean.png` ohne Textartefakte, `reveal_map.png` steigt zeilenweise sauber an.
+
+### ⬜ 9.2 „Brief entsteht“-Shader, Vorlage & Schreib-Kamera
+- **Maßnahme:**
+  - Dokument-Shader in `web/app.js` um `uPaperClean`, `uRevealMap` und `uRevealProgress` (aus Timeline `t = 0..1`) erweitern – inkl. organischer Papierfaser-Kante, dezentem „feuchte Tinte“-Effekt an der Schreibfront und optionaler Kamera-Verfolgung entlang der Schreibposition.
+  - Neue Dokument-Vorlage **„Brief entsteht“** sowie kompakte Regler (*Tinten-Empfindlichkeit*, *Kanten-Weichheit*, *optional Pfad-Reihenfolge für Unterschriften*) im UI ergänzen.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Demo-Brief animiert zeilenweise im Browser und im MP4-Export ohne Flackern; Rückkehr zu regulären Dokument-Vorlagen setzt Reveal sauber zurück.
+
+### ⬜ 9.3 Animiertes Hervorheben einzelner Zeilen, Worte & Passagen
+- **Maßnahme:**
+  - Animierte Dokument-Annotationen (Feder-Unterstreichung, Einkreisung, halbtransparenter Textmarker-Strich) entlang von Vektorpfaden (`web/vector-paths.js`) oder per Zeilen-/Wort-Auswahl einführen.
+  - Zeitfenster (`start_t` / `end_t`), Stil (Tinte, Rotstift, Marker) und Stärke in `project.json` speichern und im Dokument-Overlay sowie Export synchron zur Timeline rendern.
+- **Betroffene Dateien:** `web/vector-paths.js`, `web/app.js` (sowie `web/index.html` für kompakte Stil-Auswahl)
+- **Verifikation:** Zeile unterstreichen und Wort einkreisen -> Animation läuft synchron im Scrub-Slider und im Export; Projekt nach Reload vollständig wiederhergestellt.
+
+### ⬜ 9.4 Optional: 3D-Papier-Animation („Brief faltet sich auf“)
+- **Maßnahme:**
+  - Segmentiertes 3D-Brief-Mesh in Three.js (z. B. dreifach gefalteter Brief) mit animierten Faltwinkeln entlang `t`, weichen Knick-Schatten und optionaler Rückseiten-Textur (Papier / Wachssiegel) als eigenständige Dokument-Vorlage.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** Visuelle Prüfung von Faltkanten, Beleuchtung und Export in `16:9` und `9:16`.
+
+---
+
+## ⬜ Phase 10: In-App-Hilfesystem & Lizenz-/Drittanbieter-Verzeichnis (Priorität: Mittel)
+
+Ziel: Selbstständige Bedienung für Museums- und Archiv-Teams ohne externes Handbuch ermöglichen und alle Open-Source-/Modell-Lizenzen transparent und offline nachweisbar dokumentieren.
+
+### ⬜ 10.1 Offline-Hilfesystem & kontextsensitive Kurzhilfe im UI
+- **Maßnahme:**
+  - Kompakter `?`-Hilfe-Button im Kopfbereich öffnet ein aufgeräumtes Offline-Hilfe-Modal (4-Schritte-Schnellstart für *Dokument* & *Foto-3D*, Tastenkürzel wie `Leertaste`/`Esc`/Zoom, kurze Problemlösungen wie „Ränder sauberer freistellen“ oder „Ruckelfreier Loop“).
+  - Optionale kleine `?`-Info-Popovers direkt an erklärungsbedürftigen Stellen (*Tiefe berechnen*, *Hintergrund auffüllen*, *Ping-Pong-Loop*, *Ausschnitt-Fokus*) – ohne die Sidebar zu überladen.
+  - Inhalte zentral in einer leicht pflegbaren Offline-Struktur (z. B. `web/help.js` oder später `locales/`), ohne externe Links als Voraussetzung.
+- **Betroffene Dateien:** `web/help.js` (neu), `web/index.html` (bzw. kleine Einbindung in `web/app.js`)
+- **Verifikation:** Hilfe-Modal im Offline-Betrieb öffnen, alle Abschnitte durchklicken, `Esc` schließt Modal sauber.
+
+### ⬜ 10.2 Drittanbieter- & Lizenzverzeichnis (`THIRD_PARTY_LICENSES.md` + „Über & Lizenzen“-Dialog)
+- **Maßnahme:**
+  - Vollständiges Offline-Verzeichnis `THIRD_PARTY_LICENSES.md` (und/oder maschinenlesbares `config/licenses.json`) pflegen – gegliedert nach:
+    1. **Frontend-Bibliotheken** (`web/vendor/`, z. B. Three.js)
+    2. **Backend, Python-Pakete & System-Tools** (FastAPI, Uvicorn, PyTorch, OpenCV, ONNX Runtime, Pillow, FFmpeg inkl. Hinweis auf Codec-Lizenzen wie `libx264` vs. NVENC)
+    3. **KI-Modelle & Gewichte** (`models/` & `third_party/`: `DA3MONO-LARGE`, `SAM 2.1`, `LaMa`, `BiRefNet`, `MAT`, optional Upscaler) mit Projektname, Lizenztyp, Urheberrechts- und Attribution-Hinweis.
+  - Schlanker Endpunkt `GET /api/about` (liefert App-Info, aktives Hardware-Profil und die Lizenzliste) sowie Tab/Dialog **„Über & Lizenzen“** direkt im Hilfe-Modal anbinden.
+- **Betroffene Dateien:**
+  - Schritt A: `THIRD_PARTY_LICENSES.md` (neu) / `config/licenses.json` (neu)
+  - Schritt B: `app/main.py`, `web/index.html` / `web/help.js`
+- **Verifikation:** `GET /api/about` liefert gültiges JSON; Lizenz-Dialog zeigt alle Frontend-, Backend- und Modell-Komponenten offline vollständig an.
+
+---
+
+## ⬜ Phase 11: Ausstellungs-Storytelling, Look & Kamera-Verfeinerung (Priorität: Mittel)
+
+Ziel: Clips direkt in `docu-motion` ausstellungs- und sendefertig machen – mit Bildnachweisen, mehrstufigen Kamerafahrten, subtiler Atmosphäre und Vorher/Nachher-Vergleichen.
+
+### ⬜ 11.1 Titel, Untertitel & Quellenangabe (Bauchbinde / Bildnachweis)
+- **Maßnahme:**
+  - Optionale, typografisch saubere Text-Einblendung (Titel, Untertitel/Jahr, Quellenangabe; Position unten links/rechts/zentriert; sanftes Ein-/Ausblenden über `start_t` / `end_t`) direkt im Canvas-/Export-Rendering sowie in `project.json` speichern.
+  - System-/Offline-Schriftarten (keine Webfonts), kontraststarke Lesbarkeit über dezente Hintergrund-Schattierung.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** Bauchbinde in `16:9` und `9:16` anlegen -> Live-Vorschau, Reload-Persistenz und MP4-Export sind deckungsgleich.
+
+### ⬜ 11.2 Kamera-Zwischenpunkt (3-Punkt-Fahrt: Start → Zwischenstopp → Ende)
+- **Maßnahme:**
+  - Optionalen mittleren Kamera-Keyframe (`mid`, inkl. Position/Zoom und kurzem Verweil-Anteil) sowie wählbare Beschleunigung (*Sanft starten & landen* vs. *Linear für Endlos-Loop*) in der Kamera-Interpolation ergänzen.
+  - Im UI kompakt als aufklappbarer „Zwischenstopp hinzufügen“-Block in Tab 2 integrieren, damit der 2-Punkt-Standard simpel bleibt.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** 3-Punkt-Fahrt (Totale → Detail → Ausfahrt) läuft ruckelfrei im Scrub-Slider und im Export; 2-Punkt-Altprojekte bleiben voll kompatibel.
+
+### ⬜ 11.3 Dezente 3D-Atmosphäre & historische Look-Vorlagen
+- **Maßnahme:**
+  - Optional zuschaltbare, tiefenabhängige 3D-Staubpartikel / dezenter Lichtschein in Three.js (im Vordergrund schneller und weicher als im Hintergrund, komplett offline und deterministisch für reproduzierbare Exporte).
+  - Non-destruktive historische Look-Presets im Fragment-Shader (*Original*, *Archiv-Warm*, *Silbergelatine S/W*, *Kontrast sanft auffrischen*) als einfache Auswahl in Tab 3.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** Look-Presets und Staubpartikel im Browser und im Export prüfen; Determinismus bei Frame-Export sicherstellen.
+
+### ⬜ 11.4 „Damals & Heute“ / Restaurierungs-Vergleich (Vorher/Nachher-Wipe)
+- **Maßnahme:**
+  - Optionales zweites Vergleichsbild (`compare.png`, relativ im Projektordner) über `POST /api/projects/{id}/compare` hochladen und im Shader per weichem Vorhang-Wipe (horizontal/vertikal) oder sanfter Überblendung entlang `t = 0..1` animieren – kombinierbar mit leichter Kamerafahrt.
+- **Betroffene Dateien:**
+  - Schritt A: `app/main.py`
+  - Schritt B: `web/app.js`, `web/index.html`
+- **Verifikation:** Zwei deckungsgleiche Scans (historisch/heute) laden -> flüssiger Wipe in Vorschau und MP4-Export.
+
+---
+
+## ⬜ Phase 12: Produktions-Workflow, Sequenzen & Austausch (Priorität: Mittel)
+
+Ziel: Reibungspunkte im Archiv- und Ausstellungs-Alltag beseitigen – lokale Tiefenkorrektur, Multi-Format-Ausgabe, portabler Projektaustausch zwischen Z8 und Museum sowie einfache Clip-Sequenzen.
+
+### ⬜ 12.1 Tiefenkarte lokal korrigieren („Näher / Weiter“-Pinsel)
+- **Maßnahme:**
+  - Weichen Korrektur-Pinsel (*Näher* / *Weiter*, einstellbare Pinselgröße und Stärke) im Auswahl-/Korrektur-Overlay ergänzen, um lokale Fehleinschätzungen von `DA3` (z. B. Spiegel, Fenster, Schrift) direkt auf `depth_16bit.png` auszubessern.
+  - Backend-Endpunkt `POST /api/projects/{id}/depth/paint` (mit Undo-Sicherung analog zur Maske).
+- **Betroffene Dateien:** `app/main.py`, `web/app.js` (sowie `web/index.html` für Pinsel-Toggle)
+- **Verifikation:** Einzelne Bildfläche näher/weiter malen -> 3D-Parallax reagiert sofort sichtbar, Änderung überlebt Reload.
+
+### ⬜ 12.2 Multi-Format-Export (`16:9` + `9:16`) & Vorschaubild (Thumbnail)
+- **Maßnahme:**
+  - Option im Export-Tab, ein Projekt in einem Durchgang in mehreren Formaten (z. B. `16:9` Ausstellung + `9:16` Hochkant-Stele/Social) zu rendern, ohne manuelles Umstellen.
+  - Optionale gleichzeitige Ausgabe eines Standbilds/Thumbnails (`.jpg`/`.png` bei `t = 0.5` oder aktueller Position) neben dem MP4 in `exports/`.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html` (optional `app/render_export.py` für Thumbnail-Ablage)
+- **Verifikation:** Multi-Format-Export erzeugt beide MP4-Dateien plus Thumbnail sauber benannt in `exports/`.
+
+### ⬜ 12.3 1-Klick Projekt-Paket (`.zip`) für Z8 ↔ Museum
+- **Maßnahme:**
+  - `GET /api/projects/{id}/bundle` verpackt den kompletten Projektordner (relative Pfade in `project.json` bleiben unverändert) als `.zip`; `POST /api/projects/import` entpackt sicher (Zip-Slip-/Größen-Schutz) und legt das Projekt lokal an.
+  - Kompakter „Export (.zip)“ / „Import (.zip)“-Button in der Projektverwaltung.
+- **Betroffene Dateien:** `app/main.py`, `web/index.html` / `web/app.js`
+- **Verifikation:** Projekt als `.zip` herunterladen, unter neuer ID wieder importieren -> alle Assets, Masken, Tiefe und Keyframes sind 1:1 vorhanden.
+
+### ⬜ 12.4 Mini-Sequenz-Builder (Mehrere Projekte + optionales Audio via FFmpeg)
+- **Maßnahme:**
+  - Backend-Endpunkt `POST /api/exports/sequence` kombiniert 2–6 bereits exportierte Clips (oder Projekte) per FFmpeg (`xfade`-Überblendung, konfigurierbare Übergangsdauer) und optionaler lokaler Audiospur (`.mp3`/`.wav`, mit sanftem Fade-in/Fade-out) zu einem fertigen Ausstellungs-Clip.
+  - Kompakte Sequenz-Zusammenstellung in Tab 4 (Reihenfolge wählen, Übergangsdauer, optional Audio-Datei anhängen).
+- **Betroffene Dateien:** `app/render_export.py`, `app/main.py` (später `web/index.html` + `web/app.js`)
+- **Verifikation:** 2 Demo-Clips + kurze Audio-Datei via `POST /api/exports/sequence` -> sauberer MP4-Export mit Crossfade und Ton.
+
+
 
 
