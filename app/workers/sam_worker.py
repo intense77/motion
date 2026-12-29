@@ -264,13 +264,15 @@ def _clean_binary_mask(
 def _guided_refine_mask(
     mask_u8: Any,
     rgb_u8: Any,
-    radius: int = 4,
-    eps: float = 1e-3,
+    radius: int = 5,
+    eps: float = 5e-4,
 ) -> Any:
-    """Kanten-geführte Maskenverfeinerung (Fast Guided Filter, reines OpenCV/NumPy).
+    """Kanten-geführte Maskenverfeinerung (RGB-Guided Filter + Konturglättung).
 
-    Zieht die Maskenkante innerhalb eines schmalen Randbands an echte RGB-Kanten
-    heran, ohne das Motiv-Innere oder den Hintergrund anzutasten (0 MB VRAM).
+    Glättet zuerst die groben 256×256-Treppenstufen des SAM-Decoders per
+    Gaussian-Vorfilter und zieht die Maskenkante anschließend innerhalb eines
+    schmalen Randbands über alle RGB-Kanäle (varianzgewichtet) an echte Farb-
+    und Helligkeitskanten heran (0 MB VRAM).
     """
     import cv2
     import numpy as np
@@ -281,23 +283,35 @@ def _guided_refine_mask(
     if not np.any(binary) or np.all(binary == 255):
         return binary
 
-    guide = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
-    p = binary.astype(np.float32) / 255.0
+    p_raw = binary.astype(np.float32) / 255.0
+    p = cv2.GaussianBlur(p_raw, (0, 0), sigmaX=1.5)
     ksize = (2 * radius + 1, 2 * radius + 1)
 
-    mean_i = cv2.boxFilter(guide, cv2.CV_32F, ksize)
+    rgb_f = np.asarray(rgb_u8, dtype=np.float32) / 255.0
+    if rgb_f.ndim == 2:
+        channels = [rgb_f]
+    else:
+        channels = [rgb_f[:, :, c] for c in range(min(3, rgb_f.shape[2]))]
+
     mean_p = cv2.boxFilter(p, cv2.CV_32F, ksize)
-    corr_i = cv2.boxFilter(guide * guide, cv2.CV_32F, ksize)
-    corr_ip = cv2.boxFilter(guide * p, cv2.CV_32F, ksize)
+    q_num = np.zeros_like(p, dtype=np.float32)
+    q_den = np.zeros_like(p, dtype=np.float32)
+    for guide in channels:
+        mean_i = cv2.boxFilter(guide, cv2.CV_32F, ksize)
+        corr_i = cv2.boxFilter(guide * guide, cv2.CV_32F, ksize)
+        corr_ip = cv2.boxFilter(guide * p, cv2.CV_32F, ksize)
+        var_i = np.maximum(corr_i - mean_i * mean_i, 0.0)
+        cov_ip = corr_ip - mean_i * mean_p
+        a = cov_ip / (var_i + eps)
+        b = mean_p - a * mean_i
+        mean_a = cv2.boxFilter(a, cv2.CV_32F, ksize)
+        mean_b = cv2.boxFilter(b, cv2.CV_32F, ksize)
+        q_c = np.clip(mean_a * guide + mean_b, 0.0, 1.0)
+        w_c = var_i + 1e-4
+        q_num += q_c * w_c
+        q_den += w_c
 
-    var_i = np.maximum(corr_i - mean_i * mean_i, 0.0)
-    cov_ip = corr_ip - mean_i * mean_p
-    a = cov_ip / (var_i + eps)
-    b = mean_p - a * mean_i
-
-    mean_a = cv2.boxFilter(a, cv2.CV_32F, ksize)
-    mean_b = cv2.boxFilter(b, cv2.CV_32F, ksize)
-    q = np.clip(mean_a * guide + mean_b, 0.0, 1.0)
+    q = np.clip(q_num / np.maximum(q_den, 1e-6), 0.0, 1.0)
 
     # Nur im schmalen Kantenband anwenden -> Inneres bleibt 255, Außen bleibt 0.
     bk = 2 * (radius + 1) + 1
@@ -526,7 +540,7 @@ def run_sam_job(
         for i in range(masks_np.shape[0])
     ]
     if edge_refine:
-        cleaned_masks = [_guided_refine_mask(m_u8, rgb, radius=4, eps=1e-3) for m_u8 in cleaned_masks]
+        cleaned_masks = [_guided_refine_mask(m_u8, rgb, radius=5, eps=5e-4) for m_u8 in cleaned_masks]
 
     # Kandidatenmasken bei --multimask zusätzlich ablegen (+ passende Low-Res-Logits).
     low_res_np = np.asarray(low_res_logits, dtype=np.float32) if low_res_logits is not None else None

@@ -237,12 +237,20 @@ const MAIN_VERT = `
 
 const FG_VERT = `
   uniform sampler2D uDepthMap;
+  uniform sampler2D uMaskMap;
+  uniform vec2 uMaskTexelSize;
   uniform float uIsParallax;
   uniform float uParallaxStrength;
   uniform float uEdgeGuard;
   uniform float uDepthCurve;
   uniform float uFgLift;
   varying vec2 vUv;
+
+  float sampleDepthCurved(vec2 p) {
+    float d = clamp(texture2D(uDepthMap, clamp(p, 0.0, 1.0)).r, 0.0, 1.0);
+    float curved = (0.25 * d) / (0.25 + (1.0 - d));
+    return mix(d, curved, clamp(uDepthCurve, 0.0, 1.0));
+  }
 
   void main() {
     vUv = uv;
@@ -251,9 +259,53 @@ const FG_VERT = `
                * smoothstep(0.0, g, 1.0 - uv.x)
                * smoothstep(0.0, g, uv.y)
                * smoothstep(0.0, g, 1.0 - uv.y);
-    float d = clamp(texture2D(uDepthMap, uv).r, 0.0, 1.0);
-    float curved = (0.25 * d) / (0.25 + (1.0 - d));
-    float depth = mix(d, curved, clamp(uDepthCurve, 0.0, 1.0));
+
+    float depth = sampleDepthCurved(uv);
+    float mC = texture2D(uMaskMap, uv).r;
+    vec2 step1 = max(uMaskTexelSize * 2.5, vec2(1.0 / 256.0));
+    float mL = texture2D(uMaskMap, clamp(uv - vec2(step1.x, 0.0), 0.0, 1.0)).r;
+    float mR = texture2D(uMaskMap, clamp(uv + vec2(step1.x, 0.0), 0.0, 1.0)).r;
+    float mD = texture2D(uMaskMap, clamp(uv - vec2(0.0, step1.y), 0.0, 1.0)).r;
+    float mU = texture2D(uMaskMap, clamp(uv + vec2(0.0, step1.y), 0.0, 1.0)).r;
+    float minM = min(mC, min(min(mL, mR), min(mD, mU)));
+
+    // Foreground Depth Dilation am Maskenrand: verhindert steile Tiefen-Klippen
+    // ("Ausreißen" an kontrastreichen Konturen bei starkem Parallax-Winkel).
+    if (minM < 0.95) {
+      float bestDepth = -1.0;
+      float found = 0.0;
+      vec2 o1 = vec2(step1.x, 0.0);
+      vec2 o2 = vec2(-step1.x, 0.0);
+      vec2 o3 = vec2(0.0, step1.y);
+      vec2 o4 = vec2(0.0, -step1.y);
+      vec2 o5 = vec2(step1.x, step1.y);
+      vec2 o6 = vec2(-step1.x, step1.y);
+      vec2 o7 = vec2(step1.x, -step1.y);
+      vec2 o8 = vec2(-step1.x, -step1.y);
+      if (mR > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + o1)); found = 1.0; }
+      if (mL > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + o2)); found = 1.0; }
+      if (mU > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + o3)); found = 1.0; }
+      if (mD > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + o4)); found = 1.0; }
+      if (texture2D(uMaskMap, clamp(uv + o5, 0.0, 1.0)).r > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + o5)); found = 1.0; }
+      if (texture2D(uMaskMap, clamp(uv + o6, 0.0, 1.0)).r > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + o6)); found = 1.0; }
+      if (texture2D(uMaskMap, clamp(uv + o7, 0.0, 1.0)).r > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + o7)); found = 1.0; }
+      if (texture2D(uMaskMap, clamp(uv + o8, 0.0, 1.0)).r > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + o8)); found = 1.0; }
+      if (found < 0.5) {
+        vec2 step2 = step1 * 2.2;
+        vec2 r1 = vec2(step2.x, 0.0);
+        vec2 r2 = vec2(-step2.x, 0.0);
+        vec2 r3 = vec2(0.0, step2.y);
+        vec2 r4 = vec2(0.0, -step2.y);
+        if (texture2D(uMaskMap, clamp(uv + r1, 0.0, 1.0)).r > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + r1)); found = 1.0; }
+        if (texture2D(uMaskMap, clamp(uv + r2, 0.0, 1.0)).r > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + r2)); found = 1.0; }
+        if (texture2D(uMaskMap, clamp(uv + r3, 0.0, 1.0)).r > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + r3)); found = 1.0; }
+        if (texture2D(uMaskMap, clamp(uv + r4, 0.0, 1.0)).r > 0.55) { bestDepth = max(bestDepth, sampleDepthCurved(uv + r4)); found = 1.0; }
+      }
+      if (found > 0.5) {
+        depth = max(depth, bestDepth);
+      }
+    }
+
     vec3 displaced = position;
     displaced.z += (depth - 0.5) * uParallaxStrength * uIsParallax * edge + uFgLift * edge;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
@@ -296,18 +348,24 @@ const FG_FRAG = `
     m += texture2D(uMaskMap, vUv - dd).r * 0.06;
     m += texture2D(uMaskMap, vUv + vec2(dd.x, -dd.y)).r * 0.06;
     m += texture2D(uMaskMap, vUv + vec2(-dd.x, dd.y)).r * 0.06;
-    float alpha = smoothstep(0.18, 0.82, m);
-    if (alpha < 0.02) discard;
+    // Leichter Subpixel-Einzug (0.28..0.88) entfernt den äußersten Hintergrund-Saum
+    // bei gleichzeitig weicher Anti-Aliasing-Kante.
+    float alpha = smoothstep(0.28, 0.88, m);
+    if (alpha < 0.015) discard;
     vec3 col = texture2D(uMap, vUv).rgb;
-    // Farbsaum-Schutz (Edge Decontamination): am äußeren Übergangsrand leicht
-    // in Richtung Masken-Inneres samplen, um Himmels-/Hintergrund-Halos zu dämpfen.
-    if (alpha < 0.85) {
+    // Verstärkter Farbsaum-Schutz (Edge Decontamination): am Übergangsrand
+    // in Richtung Masken-Inneres samplen (1.6 & 2.8 Texel), um dunkle oder
+    // helle Hintergrund-Outlines an kontrastreichen Konturen zu neutralisieren.
+    if (alpha < 0.96) {
       vec2 grad = vec2(mR - mL, mU - mD);
       float gLen = length(grad);
-      if (gLen > 0.02) {
-        vec2 inwardUv = clamp(vUv + (grad / gLen) * texel * 1.5, 0.0, 1.0);
-        vec3 innerCol = texture2D(uMap, inwardUv).rgb;
-        col = mix(col, innerCol, (1.0 - alpha) * 0.55);
+      if (gLen > 0.01) {
+        vec2 dir = grad / gLen;
+        vec3 inner1 = texture2D(uMap, clamp(vUv + dir * texel * 1.6, 0.0, 1.0)).rgb;
+        vec3 inner2 = texture2D(uMap, clamp(vUv + dir * texel * 2.8, 0.0, 1.0)).rgb;
+        vec3 innerCol = mix(inner1, inner2, 0.4);
+        float pull = smoothstep(0.96, 0.20, alpha) * 0.85;
+        col = mix(col, innerCol, pull);
       }
     }
 
@@ -651,7 +709,7 @@ async function boot() {
     const geo = new THREE.PlaneGeometry(planeW, planeH, 128, 128);
     mainMesh = new THREE.Mesh(geo, mainMat);
     scene.add(mainMesh);
-    const fgGeo = new THREE.PlaneGeometry(planeW, planeH, 128, 128);
+    const fgGeo = new THREE.PlaneGeometry(planeW, planeH, 256, 256);
     fgMesh = new THREE.Mesh(fgGeo, fgMat);
     fgMesh.renderOrder = 2;
     fgMesh.visible = false;
