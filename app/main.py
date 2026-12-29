@@ -859,17 +859,93 @@ def _auto_prompt_from_depth(
 
 
 @app.post("/api/projects/{project_id}/segment/auto")
-async def project_segment_auto(project_id: str) -> dict[str, Any]:
-    """1-Klick-Motivvorschlag: leitet Box & Punkte aus depth_16bit.png ab und startet SAM 2.1."""
+async def project_segment_auto(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """1-Klick-Motivvorschlag: nutzt BiRefNet (ONNX, weiches Alpha), falls lokal
+    vorhanden, sonst Fallback auf Tiefenkarten-Heuristik + SAM 2.1.
+
+    Optionaler JSON-Body: ``backend`` (``"auto"`` | ``"birefnet"`` | ``"sam"``),
+    ``feather`` (int, Default ``0``), ``device`` (Default ``PROFILE.interactive_device``).
+    """
+    from app.workers.matting_worker import birefnet_available  # noqa: PLC0415
+
     project_dir = _project_dir(project_id)
     work_path = project_dir / "work.png"
-    depth_path = project_dir / "depth_16bit.png"
     if not work_path.is_file():
         raise HTTPException(status_code=404, detail="work.png fehlt.")
+
+    req = payload if isinstance(payload, dict) else {}
+    backend = str(req.get("backend", "auto") or "auto").lower().strip()
+    if backend not in ("auto", "birefnet", "sam"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unbekanntes backend '{backend}'. Erlaubt: auto, birefnet, sam.",
+        )
+    try:
+        feather = max(0, int(req.get("feather", 0)))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Ungültiges feather: {exc}") from exc
+
+    has_birefnet = birefnet_available()
+    if backend == "birefnet" and not has_birefnet:
+        raise HTTPException(
+            status_code=503,
+            detail="BiRefNet-ONNX-Modell oder onnxruntime fehlt (erwartet unter models/birefnet/).",
+        )
+
+    if backend == "birefnet" or (backend == "auto" and has_birefnet):
+        device = _resolve_job_device(req)
+        output_path = project_dir / "mask.png"
+        cmd = [
+            sys.executable, "-m", "app.workers.matting_worker",
+            "--input", str(work_path),
+            "--output", str(output_path),
+            "--device", device,
+            "--feather", str(feather),
+        ]
+        result = await _run_ai_job(
+            kind="matting",
+            device=device,
+            cmd=cmd,
+            kwargs={
+                "input_path": str(work_path),
+                "output_path": str(output_path),
+                "device": device,
+                "feather": feather,
+            },
+            label="matting_worker",
+        )
+
+        # Alte SAM-Kandidaten/Logits bereinigen, damit der Masken-Zustand konsistent bleibt.
+        for old_c in project_dir.glob("mask_*.png"):
+            if _MASK_CANDIDATE_RE.match(old_c.name) and old_c.is_file():
+                old_c.unlink(missing_ok=True)
+        for old_l in project_dir.glob("mask_logits*.npy"):
+            if old_l.is_file():
+                old_l.unlink(missing_ok=True)
+
+        with _project_lock(project_id):
+            meta = _read_project_json(project_dir)
+            assets = meta.get("assets")
+            if not isinstance(assets, dict):
+                assets = {}
+            assets["mask"] = "mask.png"
+            assets["mask_candidates"] = []
+            assets.pop("mask_selected", None)
+            meta["assets"] = assets
+            _atomic_write_json(project_dir / "project.json", meta)
+
+        result["mask_asset"] = "mask.png"
+        result["method"] = "birefnet"
+        return result
+
+    depth_path = project_dir / "depth_16bit.png"
     if not depth_path.is_file():
         raise HTTPException(
             status_code=400,
-            detail="Tiefenkarte fehlt – bitte zuerst „Tiefe berechnen“ ausführen.",
+            detail="Tiefenkarte fehlt – bitte zuerst „Tiefe berechnen“ ausführen (oder BiRefNet-ONNX unter models/birefnet/ ablegen).",
         )
 
     with Image.open(work_path) as im:
@@ -878,10 +954,11 @@ async def project_segment_auto(project_id: str) -> dict[str, Any]:
     box, points = _auto_prompt_from_depth(depth_path, work_w, work_h)
     res = await project_segment(
         project_id,
-        payload={"box": box, "points": points, "multimask": True, "feather": 0, "use_prev_mask": False},
+        payload={"box": box, "points": points, "multimask": True, "feather": feather, "use_prev_mask": False},
     )
     res["auto_box"] = box
     res["auto_points"] = points
+    res["method"] = "depth_sam"
     return res
 
 
@@ -1563,7 +1640,12 @@ async def project_inpaint(
     if payload is None:
         payload = {}
 
-    target = str(payload.get("target") or "work").lower().strip()
+    quality = str(payload.get("quality") or "standard").lower().strip()
+    if quality not in ("standard", "hq"):
+        raise HTTPException(status_code=400, detail="quality muss 'standard' oder 'hq' sein.")
+
+    raw_target = payload.get("target")
+    target = str(raw_target or ("stage" if quality == "hq" else "work")).lower().strip()
     if target not in ("work", "stage"):
         raise HTTPException(status_code=400, detail="target muss 'work' oder 'stage' sein.")
     if target == "stage":
@@ -1579,15 +1661,31 @@ async def project_inpaint(
 
     dilate = _int_field("dilate", 10)
     feather = _int_field("feather", 4)
-    max_side = _int_field("max_side", PROFILE.max_work_px)
+    default_max_side = (
+        min(PROFILE.max_stage_px, max(PROFILE.max_work_px, 2048))
+        if quality == "hq"
+        else PROFILE.max_work_px
+    )
+    max_side = _int_field("max_side", default_max_side)
     backend = str(payload.get("backend") or "auto").lower().strip()
-    if backend not in ("auto", "lama_onnx", "lama_ts", "opencv"):
+    if backend not in ("auto", "mat", "lama_onnx", "lama_ts", "opencv"):
         raise HTTPException(
             status_code=400,
-            detail="backend muss auto, lama_onnx, lama_ts oder opencv sein.",
+            detail="backend muss auto, mat, lama_onnx, lama_ts oder opencv sein.",
         )
-    # Dual-GPU-Routing: High-Res-Inpaint (target="stage") nutzt batch_device (cuda:1 auf Workstation).
-    default_dev = PROFILE.batch_device if target == "stage" else PROFILE.interactive_device
+
+    if quality == "hq" and backend == "auto" and PROFILE.inpaint_hq_backend == "mat":
+        from app.workers.inpaint_worker import mat_available  # noqa: PLC0415
+
+        if mat_available():
+            backend = "mat"
+
+    # Dual-GPU-Routing: High-Res-/HQ-Inpaint nutzt batch_device (cuda:1 auf Workstation).
+    default_dev = (
+        PROFILE.batch_device
+        if (target == "stage" or quality == "hq")
+        else PROFILE.interactive_device
+    )
     device = _resolve_job_device(payload, default_device=default_dev)
 
     output_path = project_dir / "bg_clean.png"
@@ -1631,6 +1729,103 @@ async def project_inpaint(
         _atomic_write_json(project_dir / "project.json", meta)
 
     result["bg_clean_asset"] = "bg_clean.png"
+    result["quality"] = quality
+    return result
+
+
+@app.post("/api/projects/{project_id}/upscale")
+async def project_upscale(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """Optionaler Archiv-Upscaler (2x ONNX mit Tiling + Lanczos-Fallback).
+
+    Erzeugt eine hochskalierte ``stage.png`` aus ``original.*`` (oder als
+    Fallback aus ``work.png``), ohne das Original anzutasten.
+
+    Optionaler JSON-Body: ``scale`` (float, 1.0..4.0, Default ``2.0``),
+    ``backend`` (``"auto"`` | ``"onnx"`` | ``"lanczos"``), ``max_side``
+    (Default ``PROFILE.max_stage_px``), ``device`` (Default ``PROFILE.batch_device``).
+    """
+    project_dir = _project_dir(project_id)
+    meta = _read_project_json(project_dir)
+    assets = meta.get("assets") if isinstance(meta.get("assets"), dict) else {}
+
+    # Immer von original.* ausgehen, damit mehrfache Aufrufe nicht doppelt hochskalieren.
+    input_path: Optional[Path] = None
+    orig_name = assets.get("original")
+    if isinstance(orig_name, str) and orig_name:
+        cand = project_dir / Path(orig_name).name
+        if cand.is_file():
+            input_path = cand
+    if input_path is None:
+        for cand in sorted(project_dir.glob("original.*")):
+            if cand.is_file():
+                input_path = cand
+                break
+    if input_path is None:
+        work_path = project_dir / "work.png"
+        if work_path.is_file():
+            input_path = work_path
+    if input_path is None:
+        raise HTTPException(status_code=404, detail="Kein Quellbild (original.*/work.png) im Projekt gefunden.")
+
+    req = payload if isinstance(payload, dict) else {}
+    try:
+        scale = float(req.get("scale", 2.0))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Ungültiger scale-Wert: {exc}") from exc
+    if not (1.0 <= scale <= 4.0):
+        raise HTTPException(status_code=400, detail="scale muss zwischen 1.0 und 4.0 liegen.")
+
+    backend = str(req.get("backend") or "auto").lower().strip()
+    if backend not in ("auto", "onnx", "lanczos"):
+        raise HTTPException(status_code=400, detail="backend muss auto, onnx oder lanczos sein.")
+
+    try:
+        max_side = int(req.get("max_side", PROFILE.max_stage_px))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Ungültiger max_side-Wert: {exc}") from exc
+    max_side = max(256, min(PROFILE.max_stage_px, max_side))
+
+    device = _resolve_job_device(req, default_device=PROFILE.batch_device)
+    output_path = project_dir / "stage.png"
+
+    cmd = [
+        sys.executable, "-m", "app.workers.upscale_worker",
+        "--input", str(input_path),
+        "--output", str(output_path),
+        "--scale", str(scale),
+        "--max-side", str(max_side),
+        "--backend", backend,
+        "--device", device,
+    ]
+
+    result = await _run_ai_job(
+        kind="upscale",
+        device=device,
+        cmd=cmd,
+        kwargs={
+            "input_path": str(input_path),
+            "output_path": str(output_path),
+            "scale": scale,
+            "max_side": max_side,
+            "backend": backend,
+            "device": device,
+        },
+        label="upscale_worker",
+    )
+
+    with _project_lock(project_id):
+        meta = _read_project_json(project_dir)
+        cur_assets = meta.get("assets")
+        if not isinstance(cur_assets, dict):
+            cur_assets = {}
+        cur_assets["stage"] = "stage.png"
+        meta["assets"] = cur_assets
+        _atomic_write_json(project_dir / "project.json", meta)
+
+    result["stage_asset"] = "stage.png"
     return result
 
 

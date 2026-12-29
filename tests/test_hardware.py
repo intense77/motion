@@ -41,6 +41,10 @@ class TestHardwareProfiles(unittest.TestCase):
         self.assertFalse(prof.allow_bf16)
         self.assertTrue(prof.allow_fp8)
         self.assertFalse(prof.enable_flux_fill)
+        self.assertFalse(prof.enable_sdxl_inpaint)
+        self.assertEqual(prof.depth_process_res, 504)
+        self.assertEqual(prof.sam_variant_preference[0], "base_plus")
+        self.assertEqual(prof.inpaint_hq_backend, "mat")
         self.assertIn("av1_nvenc", prof.available_encoders)
 
     def test_workstation_profile_turing_sm75(self) -> None:
@@ -62,6 +66,12 @@ class TestHardwareProfiles(unittest.TestCase):
         self.assertEqual(prof.dtype, "float16")
         self.assertFalse(prof.allow_bf16)
         self.assertFalse(prof.allow_fp8)
+        self.assertFalse(prof.enable_flux_fill)
+        self.assertFalse(prof.enable_sam3)
+        self.assertTrue(prof.enable_sdxl_inpaint)
+        self.assertEqual(prof.depth_process_res, 756)
+        self.assertEqual(prof.sam_variant_preference[0], "large")
+        self.assertEqual(prof.inpaint_hq_backend, "mat")
 
     def test_cpu_fallback_when_no_gpu(self) -> None:
         sys_info = _fake_system(gpus=[], ram_gib=16.0, encoders=["libx264"])

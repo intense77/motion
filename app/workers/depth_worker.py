@@ -160,6 +160,7 @@ def _run_da3(
     model_path: Optional[Path],
     dtype_name: str,
     invert: bool,
+    process_res: int = 504,
 ) -> tuple[int, int]:
     """Lokales DA3MONO-LARGE ausführen (ONNX oder DA3-API/PyTorch).
 
@@ -268,11 +269,17 @@ def _run_da3(
                         # Kein bf16 auf sm_75 (Turing): nur float16-Autocast.
                         with torch.amp.autocast("cuda", dtype=torch.float16):
                             prediction = model.inference(
-                                image=[str(input_path)], export_dir=None, export_format=""
+                                image=[str(input_path)],
+                                process_res=process_res,
+                                export_dir=None,
+                                export_format="",
                             )
                     else:
                         prediction = model.inference(
-                            image=[str(input_path)], export_dir=None, export_format=""
+                            image=[str(input_path)],
+                            process_res=process_res,
+                            export_dir=None,
+                            export_format="",
                         )
         except SystemExit:
             raise
@@ -371,6 +378,7 @@ def run_depth_job(
     device: Optional[str] = None,
     model_path: Optional[str | Path] = None,
     invert: bool = False,
+    process_res: Optional[int] = None,
 ) -> dict[str, Any]:
     """Tiefen-Schätzung ausführen. Gibt ein Ergebnis-Dictionary zurück.
 
@@ -389,9 +397,14 @@ def run_depth_job(
         raise FileNotFoundError(f"Eingabebild nicht gefunden: {input_path}")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Default-Device aus dem Profil; explizites --device überschreibt es.
+    # Default-Device und Inferenz-Auflösung aus dem Profil; CLI-Parameter überschreiben sie.
     use_device = device if device else profile.interactive_device
     dtype_name = _resolve_dtype_name(use_device, profile.dtype)
+    effective_process_res = (
+        max(224, int(process_res))
+        if process_res is not None
+        else max(224, int(getattr(profile, "depth_process_res", 504)))
+    )
 
     models_dir = Path(profile.models_dir)
     if not models_dir.is_absolute():
@@ -410,7 +423,13 @@ def run_depth_job(
         # mit Exit-Code 2 abzubrechen.
         model = explicit_model if explicit_model is not None else _find_da3_model(models_dir)
         height, width = _run_da3(
-            input_path, output_path, use_device, model, dtype_name, invert
+            input_path,
+            output_path,
+            use_device,
+            model,
+            dtype_name,
+            invert,
+            process_res=effective_process_res,
         )
     elif backend == "dummy":
         height, width = _run_dummy(input_path, output_path, invert)
@@ -420,7 +439,13 @@ def run_depth_job(
             backend_used = "da3"
             model = explicit_model if explicit_model is not None else found_model
             height, width = _run_da3(
-                input_path, output_path, use_device, model, dtype_name, invert
+                input_path,
+                output_path,
+                use_device,
+                model,
+                dtype_name,
+                invert,
+                process_res=effective_process_res,
             )
         else:
             _log(f"[depth_worker] WARNUNG: DA3 nicht verfügbar ({reason}) – Fallback auf 'dummy'.")
@@ -431,6 +456,7 @@ def run_depth_job(
         "backend_used": backend_used,
         "device": use_device,
         "dtype": dtype_name,
+        "process_res": effective_process_res,
         "width": width,
         "height": height,
         "output": str(output_path),
@@ -467,6 +493,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Tiefenkarte umkehren (vorne=dunkel, hinten=hell).",
     )
+    parser.add_argument(
+        "--process-res",
+        type=int,
+        default=None,
+        help="Interne DA3-Inferenzauflösung (Default: profile.depth_process_res, z. B. 504 oder 756).",
+    )
     return parser
 
 
@@ -480,6 +512,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             device=args.device,
             model_path=args.model_path,
             invert=args.invert,
+            process_res=args.process_res,
         )
     except FileNotFoundError as exc:
         _log(f"[depth_worker] FEHLER: {exc}")

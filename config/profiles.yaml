@@ -17,6 +17,14 @@ profiles:
     attention_backend: "sdpa"
     max_work_px: 1280
     max_stage_px: 4096
+    depth_process_res: 504              # Vielfaches von 14 (DA3-ViT-Patchgröße)
+    sam_variant_preference:
+      - "base_plus"
+      - "large"
+      - "small"
+      - "tiny"
+    inpaint_hq_backend: "mat"           # Optionaler schärferer Nicht-Diffusions-Pfad neben LaMa
+    enable_sdxl_inpaint: false          # wegen 16 GB System-RAM deaktiviert
     enable_sam3: false                  # Standard: schlankeres SAM 2.1
     enable_flux_fill: false             # wegen 16 GB System-RAM deaktiviert
     flux_backend: "none"
@@ -48,9 +56,17 @@ profiles:
     attention_backend: "sdpa"
     max_work_px: 1536
     max_stage_px: 8192                  # zusätzlich durch WebGL MAX_TEXTURE_SIZE gedeckelt
-    enable_sam3: true
-    enable_flux_fill: true              # optionaler Pfad, getrennt von LaMa-Standard
-    flux_backend: "quantized_or_offload"
+    depth_process_res: 756              # Schärfere DA3-Kanten auf 24 GB VRAM (54 * 14)
+    sam_variant_preference:
+      - "large"
+      - "base_plus"
+      - "small"
+      - "tiny"
+    inpaint_hq_backend: "mat"           # Dokumentarisch treu; optional auf batch_device
+    enable_sdxl_inpaint: true           # Optionaler fp16-Experten-Pfad auf cuda:1 (Turing-tauglich)
+    enable_sam3: false                  # SAM 2.1 + BiRefNet (ONNX) statt SAM 3
+    enable_flux_fill: false             # Auf Turing sm_75 ohne natives bf16/fp8 zu langsam
+    flux_backend: "none"
     default_encoder: "h264_nvenc"
     fallback_encoder: "libx264"
     preferred_encoders:
@@ -76,6 +92,14 @@ profiles:
     attention_backend: "sdpa"
     max_work_px: 1024
     max_stage_px: 4096
+    depth_process_res: 504
+    sam_variant_preference:
+      - "small"
+      - "tiny"
+      - "base_plus"
+      - "large"
+    inpaint_hq_backend: "none"
+    enable_sdxl_inpaint: false
     enable_sam3: false
     enable_flux_fill: false
     flux_backend: "none"

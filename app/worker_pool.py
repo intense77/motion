@@ -35,6 +35,14 @@ def _load_worker_fn(kind: str) -> Callable[..., dict[str, Any]]:
         from app.workers.inpaint_worker import run_inpaint_job  # noqa: PLC0415
 
         return run_inpaint_job
+    if kind == "matting":
+        from app.workers.matting_worker import run_matting_job  # noqa: PLC0415
+
+        return run_matting_job
+    if kind == "upscale":
+        from app.workers.upscale_worker import run_upscale_job  # noqa: PLC0415
+
+        return run_upscale_job
     raise ValueError(f"Unbekannter Worker-Typ: {kind!r}")
 
 
@@ -189,7 +197,7 @@ def _cli(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--serve",
         required=True,
-        choices=["depth", "sam", "inpaint"],
+        choices=["depth", "sam", "inpaint", "matting", "upscale"],
         help="Worker-Typ für die persistente JSON-Lines-Schleife.",
     )
     args = parser.parse_args(argv)

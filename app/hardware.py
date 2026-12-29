@@ -77,6 +77,10 @@ class ResolvedProfile:
     attention_backend: str
     max_work_px: int
     max_stage_px: int
+    depth_process_res: int
+    sam_variant_preference: list[str]
+    inpaint_hq_backend: str
+    enable_sdxl_inpaint: bool
     enable_sam3: bool
     enable_flux_fill: bool
     flux_backend: str
@@ -369,6 +373,19 @@ def resolve_profile(
             f"FLUX.1 Fill deaktiviert: {system.ram_gib:.1f} GiB RAM < {MIN_RAM_FOR_FLUX_GIB:.0f} GiB."
         )
 
+    enable_sdxl_inpaint = bool(raw.get("enable_sdxl_inpaint", False))
+    if enable_sdxl_inpaint and (not devices or system.ram_gib < MIN_RAM_FOR_FLUX_GIB):
+        enable_sdxl_inpaint = False
+        warnings.append(
+            f"SDXL Inpainting deaktiviert: erfordert CUDA-GPU und >= {MIN_RAM_FOR_FLUX_GIB:.0f} GiB RAM."
+        )
+
+    raw_depth_res = int(raw.get("depth_process_res", 504))
+    depth_process_res = max(224, raw_depth_res)
+    raw_sam_pref = raw.get("sam_variant_preference") or ["base_plus", "large", "small", "tiny"]
+    sam_variant_preference = [str(v).strip().lower() for v in raw_sam_pref if str(v).strip()]
+    inpaint_hq_backend = str(raw.get("inpaint_hq_backend", "none")).strip().lower() or "none"
+
     if 0.0 < system.ram_gib <= 18.0 and system.swap_gib < MIN_SWAP_WARNING_GIB:
         warnings.append(
             f"Nur {system.swap_gib:.1f} GiB Swap bei {system.ram_gib:.1f} GiB RAM – für KI-Peaks sind ~16 GiB Swap ratsam."
@@ -444,6 +461,10 @@ def resolve_profile(
         attention_backend=str(raw.get("attention_backend", "sdpa")),
         max_work_px=int(raw.get("max_work_px", 1280)),
         max_stage_px=int(raw.get("max_stage_px", 4096)),
+        depth_process_res=depth_process_res,
+        sam_variant_preference=sam_variant_preference,
+        inpaint_hq_backend=inpaint_hq_backend,
+        enable_sdxl_inpaint=enable_sdxl_inpaint,
         enable_sam3=bool(raw.get("enable_sam3", False)),
         enable_flux_fill=enable_flux_fill,
         flux_backend=flux_backend,

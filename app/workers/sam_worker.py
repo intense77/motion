@@ -83,13 +83,44 @@ def _variant_from_name(name: str) -> Optional[str]:
     return None
 
 
-def _find_sam_model(models_dir: Path) -> Optional[Path]:
+def _resolve_variant_preference() -> tuple[str, ...]:
+    """SAM-Varianten-Präferenz aus app.hardware auflösen (Fallback: _MODEL_PREFERENCE)."""
+    try:
+        from app.hardware import resolve_profile
+
+        raw = getattr(resolve_profile(), "sam_variant_preference", None) or ()
+        ordered: list[str] = []
+        for item in raw:
+            norm = "base_plus" if str(item).strip().lower() == "b+" else str(item).strip().lower()
+            if norm in _MODEL_PREFERENCE and norm not in ordered:
+                ordered.append(norm)
+        for fallback in _MODEL_PREFERENCE:
+            if fallback not in ordered:
+                ordered.append(fallback)
+        return tuple(ordered)
+    except Exception:  # noqa: BLE001
+        return _MODEL_PREFERENCE
+
+
+def _find_sam_model(
+    models_dir: Path,
+    preference: Optional[tuple[str, ...] | list[str]] = None,
+) -> Optional[Path]:
     """Lokales SAM-2.1-Checkpoint unter ``models/sam2.1/`` suchen (offline).
 
-    Präferenzreihenfolge: ``base_plus`` -> ``large`` -> ``small`` -> ``tiny``.
+    Nutzt die übergebene Präferenzreihenfolge (Default: ``_MODEL_PREFERENCE``).
     """
     if not models_dir.is_dir():
         return None
+    order: list[str] = []
+    for item in (preference or _MODEL_PREFERENCE):
+        norm = "base_plus" if str(item).strip().lower() == "b+" else str(item).strip().lower()
+        if norm in _MODEL_PREFERENCE and norm not in order:
+            order.append(norm)
+    for fallback in _MODEL_PREFERENCE:
+        if fallback not in order:
+            order.append(fallback)
+
     found: dict[str, list[Path]] = {v: [] for v in _MODEL_PREFERENCE}
     for path in sorted(models_dir.glob("**/*")):
         if not path.is_file():
@@ -97,9 +128,11 @@ def _find_sam_model(models_dir: Path) -> Optional[Path]:
         if path.suffix.lower() not in (".pt", ".pth", ".ckpt"):
             continue
         variant = _variant_from_name(path.name)
+        if variant == "b+":
+            variant = "base_plus"
         if variant in found:
             found[variant].append(path)
-    for variant in _MODEL_PREFERENCE:
+    for variant in order:
         if found[variant]:
             return found[variant][0]
     return None
@@ -192,52 +225,6 @@ def _clean_binary_mask(
     total = binary.size
     if total == 0 or not np.any(binary):
         return binary
-
-
-def _guided_refine_mask(
-    mask_u8: Any,
-    rgb_u8: Any,
-    radius: int = 4,
-    eps: float = 1e-3,
-) -> Any:
-    """Kanten-geführte Maskenverfeinerung (Fast Guided Filter, reines OpenCV/NumPy).
-
-    Zieht die Maskenkante innerhalb eines schmalen Randbands an echte RGB-Kanten
-    heran, ohne das Motiv-Innere oder den Hintergrund anzutasten (0 MB VRAM).
-    """
-    import cv2
-    import numpy as np
-
-    if radius <= 0:
-        return mask_u8
-    binary = (np.asarray(mask_u8) > 127).astype(np.uint8) * 255
-    if not np.any(binary) or np.all(binary == 255):
-        return binary
-
-    guide = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
-    p = binary.astype(np.float32) / 255.0
-    ksize = (2 * radius + 1, 2 * radius + 1)
-
-    mean_i = cv2.boxFilter(guide, cv2.CV_32F, ksize)
-    mean_p = cv2.boxFilter(p, cv2.CV_32F, ksize)
-    corr_i = cv2.boxFilter(guide * guide, cv2.CV_32F, ksize)
-    corr_ip = cv2.boxFilter(guide * p, cv2.CV_32F, ksize)
-
-    var_i = np.maximum(corr_i - mean_i * mean_i, 0.0)
-    cov_ip = corr_ip - mean_i * mean_p
-    a = cov_ip / (var_i + eps)
-    b = mean_p - a * mean_i
-
-    mean_a = cv2.boxFilter(a, cv2.CV_32F, ksize)
-    mean_b = cv2.boxFilter(b, cv2.CV_32F, ksize)
-    q = np.clip(mean_a * guide + mean_b, 0.0, 1.0)
-
-    # Nur im schmalen Kantenband anwenden -> Inneres bleibt 255, Außen bleibt 0.
-    bk = 2 * (radius + 1) + 1
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (bk, bk))
-    band = cv2.dilate(binary, kernel) - cv2.erode(binary, kernel)
-    refined = np.where(band > 0, np.round(q * 255.0), binary).astype(np.uint8)
-    return refined
 
     # 1. Isolierte weiße Sprenkel entfernen (Maske niemals komplett leeren).
     min_speckle_px = int(round(total * min_speckle_ratio)) if min_speckle_ratio > 0 else 0
@@ -364,9 +351,11 @@ def run_sam_job(
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Modellauflösung: expliziter --model-path hat Vorrang, sonst automatische
-    # Suche in <models_dir>/sam2.1/ (Präferenz base_plus -> large -> small -> tiny).
+    # Suche in <models_dir>/sam2.1/ nach Profil-Präferenz (z. B. workstation: large, museum: base_plus).
     resolved_model: Optional[Path] = (
-        Path(model_path) if model_path else _find_sam_model(_resolve_models_dir() / "sam2.1")
+        Path(model_path)
+        if model_path
+        else _find_sam_model(_resolve_models_dir() / "sam2.1", preference=_resolve_variant_preference())
     )
     if resolved_model is None or not resolved_model.is_file():
         _log("[sam_worker] FEHLER: Kein SAM-2.1-Checkpoint gefunden.")

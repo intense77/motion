@@ -77,6 +77,19 @@ def _resolve_device(device: Optional[str]) -> str:
     return "cpu"
 
 
+def _ort_providers(use_device: str) -> list[Any]:
+    """ONNX-Runtime-Provider inkl. expliziter CUDA-device_id (wichtig für cuda:1 auf Workstation)."""
+    if use_device.startswith("cuda"):
+        dev_id = 0
+        if ":" in use_device:
+            try:
+                dev_id = int(use_device.split(":", 1)[1])
+            except ValueError:
+                dev_id = 0
+        return [("CUDAExecutionProvider", {"device_id": dev_id}), "CPUExecutionProvider"]
+    return ["CPUExecutionProvider"]
+
+
 def _find_lama_onnx(lama_dir: Path) -> Optional[Path]:
     """Lokales LaMa-ONNX-Modell suchen (bevorzugt gegenüber Pickle/TorchScript)."""
     preferred = lama_dir / "big-lama.onnx"
@@ -87,6 +100,26 @@ def _find_lama_onnx(lama_dir: Path) -> Optional[Path]:
         if candidates:
             return candidates[0]
     return None
+
+
+def find_mat_onnx(models_dir: Optional[Path] = None) -> Optional[Path]:
+    """Lokales MAT-ONNX-Modell (Mask-Aware Transformer) unter ``<models_dir>/mat/`` suchen."""
+    mat_dir = (models_dir if models_dir is not None else _resolve_models_dir()) / "mat"
+    if not mat_dir.is_dir():
+        return None
+    for name in ("mat.onnx", "mat_places512.onnx"):
+        cand = mat_dir / name
+        if cand.is_file():
+            return cand
+    candidates = sorted(p for p in mat_dir.glob("**/*.onnx") if p.is_file())
+    return candidates[0] if candidates else None
+
+
+def mat_available(models_dir: Optional[Path] = None) -> bool:
+    """Schneller, importfreier Check, ob MAT-ONNX lokal lauffähig ist."""
+    if importlib.util.find_spec("onnxruntime") is None:
+        return False
+    return find_mat_onnx(models_dir) is not None
 
 
 def _find_lama_ts(lama_dir: Path) -> Optional[Path]:
@@ -118,11 +151,7 @@ def _run_lama_onnx(
     import numpy as np
     import onnxruntime as ort  # type: ignore  # noqa: PLC0415
 
-    providers = (
-        ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        if use_device.startswith("cuda")
-        else ["CPUExecutionProvider"]
-    )
+    providers = _ort_providers(use_device)
     cache_key = ("onnx", str(model_file), use_device)
     session = _LAMA_MODEL_CACHE.get(cache_key)
     if session is None:
@@ -136,6 +165,76 @@ def _run_lama_onnx(
     feeds = {inputs[0].name: img_in, inputs[1].name: mask_in}
     out = session.run(None, feeds)[0]
     return np.asarray(out, dtype=np.float32)
+
+
+def _run_mat_onnx(
+    model_file: Path,
+    img_work: Any,
+    mask_work: Any,
+    use_device: str,
+) -> Any:
+    """MAT-ONNX-Inferenz (Mask-Aware Transformer) über onnxruntime (mit Prozess-Cache).
+
+    MAT-Konvention: ``image`` in ``[-1, 1]`` (NCHW), ``mask`` mit ``1.0`` = bekannt
+    und ``0.0`` = aufzufüllende Lücke (invertiert gegenüber LaMa). Bei fester
+    ONNX-Input-Shape (z. B. 512x512) wird temporär skaliert und das Ergebnis
+    zurück auf ``(work_height, work_width)`` gebracht.
+    """
+    import cv2
+    import numpy as np
+    import onnxruntime as ort  # type: ignore  # noqa: PLC0415
+
+    providers = _ort_providers(use_device)
+    cache_key = ("mat_onnx", str(model_file), use_device)
+    session = _LAMA_MODEL_CACHE.get(cache_key)
+    if session is None:
+        session = ort.InferenceSession(str(model_file), providers=providers)
+        _LAMA_MODEL_CACHE[cache_key] = session
+
+    inputs = session.get_inputs()
+    inp_shape = inputs[0].shape
+    orig_h, orig_w = img_work.shape[:2]
+    target_h, target_w = orig_h, orig_w
+    if isinstance(inp_shape, (list, tuple)) and len(inp_shape) >= 4:
+        h_dim, w_dim = inp_shape[2], inp_shape[3]
+        if isinstance(h_dim, int) and h_dim > 0 and isinstance(w_dim, int) and w_dim > 0:
+            target_h, target_w = h_dim, w_dim
+
+    img_in_bgr = (
+        cv2.resize(img_work, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        if (target_h, target_w) != (orig_h, orig_w)
+        else img_work
+    )
+    mask_in_bin = (
+        cv2.resize(mask_work, (target_w, target_h), interpolation=cv2.INTER_NEAREST)
+        if (target_h, target_w) != (orig_h, orig_w)
+        else mask_work
+    )
+
+    rgb = cv2.cvtColor(img_in_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 127.5 - 1.0
+    img_tensor = np.ascontiguousarray(rgb.transpose(2, 0, 1))[None]  # (1, 3, H, W)
+    # MAT-Konvention: 1 = gültiges Pixel, 0 = Lücke zum Auffüllen.
+    mask_tensor = (1.0 - mask_in_bin.astype(np.float32))[None, None]  # (1, 1, H, W)
+    if "float16" in str(inputs[0].type).lower():
+        img_tensor = img_tensor.astype(np.float16)
+    if len(inputs) > 1 and "float16" in str(inputs[1].type).lower():
+        mask_tensor = mask_tensor.astype(np.float16)
+
+    feeds = {inputs[0].name: img_tensor, inputs[1].name: mask_tensor}
+    out = np.asarray(session.run(None, feeds)[0], dtype=np.float32)
+    if out.ndim == 4 and out.shape[0] == 1:
+        out = out[0]
+    # Normalisierung auf [0, 1] (CHW), dann ggf. zurück auf (orig_h, orig_w).
+    if out.size and float(np.nanmin(out)) < -0.1:
+        out = (out + 1.0) * 0.5
+    elif out.size and float(np.nanmax(out)) > 1.5:
+        out = out / 255.0
+    np.clip(out, 0.0, 1.0, out=out)
+    if out.shape[1:] != (orig_h, orig_w):
+        hwc = np.ascontiguousarray(out[:3].transpose(1, 2, 0))
+        hwc = cv2.resize(hwc, (orig_w, orig_h), interpolation=cv2.INTER_CUBIC)
+        out = np.ascontiguousarray(hwc.transpose(2, 0, 1))
+    return out
 
 
 def _run_lama_torchscript(
@@ -191,9 +290,9 @@ def run_inpaint_job(
     import numpy as np
 
     backend = str(backend or "auto").lower().strip()
-    if backend not in ("auto", "lama_onnx", "lama_ts", "opencv"):
+    if backend not in ("auto", "mat", "lama_onnx", "lama_ts", "opencv"):
         raise ValueError(
-            f"Unbekanntes Backend '{backend}'. Erlaubt: auto, lama_onnx, lama_ts, opencv."
+            f"Unbekanntes Backend '{backend}'. Erlaubt: auto, mat, lama_onnx, lama_ts, opencv."
         )
 
     input_path = Path(input_path)
@@ -272,6 +371,18 @@ def run_inpaint_job(
     if backend == "opencv":
         backend_used = "opencv"
         use_device = "cpu"
+    elif backend == "mat":
+        model_file = explicit_model if explicit_model else find_mat_onnx()
+        if model_file is None or not model_file.is_file():
+            _log(
+                f"[inpaint_worker] FEHLER: Kein lokales MAT-ONNX-Modell unter "
+                f"{_resolve_models_dir() / 'mat'} gefunden."
+            )
+            sys.exit(EXIT_BACKEND_MISSING)
+        if importlib.util.find_spec("onnxruntime") is None:
+            _log("[inpaint_worker] FEHLER: onnxruntime fehlt für MAT-ONNX.")
+            sys.exit(EXIT_BACKEND_MISSING)
+        backend_used = "mat"
     elif backend == "lama_onnx":
         model_file = explicit_model if explicit_model else _find_lama_onnx(lama_dir)
         if model_file is None or not model_file.is_file():
@@ -344,7 +455,9 @@ def run_inpaint_job(
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 assert model_file is not None
-                if backend_used == "lama_onnx":
+                if backend_used == "mat":
+                    out_np = _run_mat_onnx(model_file, img_work, mask_work, use_device)
+                elif backend_used == "lama_onnx":
                     out_np = _run_lama_onnx(model_file, img_work, mask_work, use_device)
                 else:
                     out_np, use_device = _run_lama_torchscript(
@@ -439,8 +552,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--backend",
         default="auto",
-        choices=["auto", "lama_onnx", "lama_ts", "opencv"],
-        help="Backend-Wahl (Default: auto = ONNX -> TorchScript -> OpenCV-Fallback).",
+        choices=["auto", "mat", "lama_onnx", "lama_ts", "opencv"],
+        help="Backend-Wahl (Default: auto = LaMa ONNX -> TorchScript -> OpenCV; mat = MAT-ONNX).",
     )
     return parser
 

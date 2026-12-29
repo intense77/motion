@@ -613,6 +613,7 @@
           <input id="backend-project-name" type="text" placeholder="z. B. Siegel 1848" disabled />
         </label>
         <button type="button" id="btn-create-project" class="btn-block" disabled>Projekt anlegen</button>
+        <button type="button" id="btn-upscale-stage" class="btn-block" disabled>Bild 2× schärfen (Archiv-Scan)</button>
         <div id="project-checklist" class="checklist" aria-label="Projekt-Fortschritt"></div>
       </fieldset>
 
@@ -657,6 +658,10 @@
         <button type="button" id="btn-run-segment" class="btn-block" disabled>2. Motiv freistellen</button>
         <div id="mask-candidates" class="cand-row"></div>
         <p id="bg-dirty-hint" class="control-help warning-box hidden">Die Maske wurde geändert – bitte den Hintergrund neu auffüllen.</p>
+        <label class="row-inline">
+          <input id="inpaint-hq" type="checkbox" />
+          Hohe Qualität (MAT / 2K, für große Flächen)
+        </label>
         <button type="button" id="btn-run-inpaint" class="btn-block" disabled>3. Hintergrund auffüllen</button>
 
         <details id="segment-refine-details">

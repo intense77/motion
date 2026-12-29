@@ -209,4 +209,50 @@ Ziel: Schnellere, präzisere und für Laien mühelose Freistellung – optimiert
 - **Betroffene Dateien:** `app/workers/sam_worker.py`, `web/app.js`
 - **Verifikation:** Visueller Vergleich an kontrastreichen Kanten (Gebäude/Himmel, Bäume) auf Z8 und Museum.
 
+---
+
+## Phase 7: KI-Modell-Stack optimieren & erweitern (Priorität: Hoch–Mittel)
+
+Ziel: Bestehenden Kern-Stack (`DA3MONO-LARGE` + `SAM 2.1` + `LaMa`) gezielt auf Schärfe und Kantenqualität trimmen und nur dort um schlanke, offline-fähige, Turing-/Ada-kompatible Modelle erweitern, wo Archiv-/Museumsfotos sichtbar profitieren (`FLUX.1 Fill` für `sm_75` und `SAM 3` werden bewusst zugunsten praxisnäherer Alternativen zurückgestellt).
+
+### 7.1 Profil-Bereinigung & Quick-Wins (`DA3` `process_res` + `SAM 2.1` Profil-Präferenz)
+- **Maßnahme:**
+  1. `config/profiles.yaml` & `app/hardware.py`: `depth_process_res` (`504` auf `museum`, `756` auf `workstation`, `504` auf `cpu_fallback`), `sam_variant_preference` (`base_plus` auf `museum`, `large` auf `workstation`), `inpaint_hq_backend` (`mat` / `none`) und `enable_sdxl_inpaint` ergänzen; `enable_sam3` / `enable_flux_fill` auf `false` (Rückwärtskompatibilität erhalten, kein `FLUX.1 Fill` auf Turing `sm_75`).
+  2. `app/workers/depth_worker.py`: `--process-res` (Default aus Profil) an `DepthAnything3.inference(...)` durchreichen.
+  3. `app/workers/sam_worker.py`: Profil-Präferenz (`sam_variant_preference`) bei der automatischen Checkpoint-Suche berücksichtigen.
+- **Betroffene Dateien:**
+  - Schritt A: `config/profiles.yaml`, `app/hardware.py`
+  - Schritt B: `app/workers/depth_worker.py`, `app/workers/sam_worker.py`
+- **Verifikation:** `.venv/bin/pytest tests/test_hardware.py` + CLI-/Modultest von `depth_worker` und `sam_worker`.
+
+### 7.2 1-Klick-Freistellung & weiches Alpha mit `BiRefNet` (ONNX)
+- **Maßnahme:**
+  1. Schlanken Offline-Worker `app/workers/matting_worker.py` auf Basis von `BiRefNet` (ONNX Runtime, MIT-Lizenz, `models/birefnet/`) ergänzen – liefert 8-Bit-Alpha-Masken mit weichen Haar-/Baumkanten ohne Prompt (~2–3 GB VRAM, < 0,5 s, lauffähig auf `museum` & `workstation`).
+  2. `POST /api/projects/{id}/segment/auto` nutzt `BiRefNet`, sofern lokal vorhanden, und fällt sonst auf die Tiefen-Heuristik + `SAM 2.1` zurück.
+- **Betroffene Dateien:**
+  - Schritt A: `app/workers/matting_worker.py` (neu)
+  - Schritt B: `app/main.py`, `app/worker_pool.py`
+- **Verifikation:** CLI-Test auf Porträt-/Baum-Foto (weiche Alpha-Kante ohne Halos) + Fallback-Test ohne Modell.
+
+### 7.3 Schärferes Inpainting ohne Halluzinationen: `MAT` in `inpaint_worker.py`
+- **Maßnahme:**
+  1. `app/workers/inpaint_worker.py` um `--backend mat` (Mask-Aware Transformer, ONNX unter `models/mat/`) erweitern; `LaMa` bleibt schneller Standard.
+  2. In `app/main.py` optional `quality=standard|hq` bei `POST /api/projects/{id}/inpaint` (`standard` = LaMa auf `interactive_device`, `hq` = `MAT` bzw. auf Workstation `batch_device` `cuda:1` mit höherem `max_side`, z. B. `2048`).
+- **Betroffene Dateien:** `app/workers/inpaint_worker.py`, `app/main.py`
+- **Verifikation:** Direktvergleich `LaMa` vs. `MAT` auf Foto mit großer verdeckter Architekturfläche (> 25 % Maskenanteil).
+
+### 7.4 Optionaler Archiv-Upscaler (2× ONNX) für kleine historische Scans
+- **Maßnahme:**
+  1. Offline-Worker `app/workers/upscale_worker.py` (ONNX Runtime mit Tiling gegen RAM-/VRAM-Peaks auf `museum`, Modelle unter `models/upscale/`, z. B. `realesrgan-x2.onnx` / `swinir-x2.onnx`).
+  2. `POST /api/projects/{id}/upscale` erzeugt eine 2×-`stage.png` bei unverändertem `original.*`; im UI nur bei kleinen Scans (< 1600 px) anbieten.
+- **Betroffene Dateien:**
+  - Schritt A: `app/workers/upscale_worker.py` (neu)
+  - Schritt B: `app/main.py` (später `web/index.html` + `web/app.js`)
+- **Verifikation:** 800×600-Scan -> `stage.png` 1600×1200, `original.*` unverändert, RAM-Peak auf `museum` prüfen.
+
+### 7.5 Optional (nur Workstation `cuda:1`): `SDXL Inpainting` (`fp16`) als Experten-Fallback
+- **Maßnahme:** Nur umsetzen, falls `LaMa` + `MAT` bei extrem großen Lücken nicht ausreichen. Isolierter Worker `app/workers/sdxl_inpaint_worker.py` mit eigener `requirements-sdxl.txt`, strikt nur bei `enable_sdxl_inpaint: true` auf `cuda:1` (nativ `fp16` auf Turing `sm_75`, kein Offload), im UI klar als *„KI-Ergänzung (generativ)“* markiert.
+- **Betroffene Dateien:** `app/workers/sdxl_inpaint_worker.py` (neu), `requirements-sdxl.txt` (neu)
+- **Verifikation:** Laufzeit- und VRAM-Check auf `cuda:1` (< 8 s, < 12 GB VRAM in `fp16`).
+
 

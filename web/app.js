@@ -1535,11 +1535,10 @@ async function boot() {
 
     const depthBtn = el('btn-run-depth');
     if (depthBtn) depthBtn.disabled = !backendOnline || aiJobRunning || isExporting;
+    const upscaleBtn = el('btn-upscale-stage');
+    if (upscaleBtn) upscaleBtn.disabled = !canInteract;
     const autoSegBtn = el('btn-auto-segment');
-    if (autoSegBtn) {
-      const hasDepth = !!(state.assets && state.assets.depth);
-      autoSegBtn.disabled = !(canInteract && hasDepth);
-    }
+    if (autoSegBtn) autoSegBtn.disabled = !canInteract;
     const doneInpBtn = el('btn-select-done-inpaint');
     if (doneInpBtn) doneInpBtn.disabled = !(canInteract && hasMask);
 
@@ -2398,15 +2397,23 @@ async function boot() {
     const pid = activeProjectId;
     const dilate = parseInt(el('inpaint-dilate').value, 10) || 0;
     const feather = parseInt(el('inpaint-feather').value, 10) || 0;
+    const hqEl = el('inpaint-hq');
+    const quality = (hqEl && hqEl.checked) ? 'hq' : 'standard';
     aiJobRunning = true;
     updateSegmentControls();
-    setActionStatus('Hintergrund wird gefüllt …', 'busy');
+    setActionStatus(
+      quality === 'hq' ? 'Hintergrund wird in hoher Qualität gefüllt …' : 'Hintergrund wird gefüllt …',
+      'busy',
+    );
     try {
+      const body = quality === 'hq'
+        ? { quality: 'hq', dilate, feather }
+        : { quality: 'standard', target: 'work', dilate, feather };
       const res = await withBusyButton(el('btn-run-inpaint'), 'Fülle Hintergrund … (~3–10 s)', () =>
         apiJson(`/api/projects/${encodeURIComponent(pid)}/inpaint`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ target: 'work', dilate, feather }),
+          body: JSON.stringify(body),
         })
       );
       if (activeProjectId !== pid) return;
@@ -2418,9 +2425,10 @@ async function boot() {
       setBgCleanTexture(newBgTex);
       setSelectMode(false);
       const px = typeof res.inpainted_pixels === 'number' ? res.inpainted_pixels : '?';
-      console.debug(`[inpaint] dilate=${dilate}, feather=${feather}, pixels=${px}`);
-      setActionStatus(`Hintergrund ist bereit (${timeStampHHMM()}).`, 'ok');
-      showToast('Hintergrund wurde gefüllt.', 'ok');
+      const backendLabel = res.backend_used ? ` · ${res.backend_used}` : '';
+      console.debug(`[inpaint] quality=${quality}, backend=${res.backend_used}, dilate=${dilate}, feather=${feather}, pixels=${px}`);
+      setActionStatus(`Hintergrund ist bereit (${timeStampHHMM()}${backendLabel}).`, 'ok');
+      showToast(`Hintergrund wurde gefüllt (${res.backend_used || 'Standard'}).`, 'ok');
       flashButtonSuccess(el('btn-run-inpaint'), '✓ Hintergrund gefüllt');
       if (state.mode === 'document') {
         if (confirm('Hintergrund ist bereit. Jetzt auf „Foto mit 3D-Tiefe“ umschalten, damit der 3D-Effekt sichtbar wird?')) {
@@ -3310,8 +3318,9 @@ async function boot() {
       renderMaskCandidates();
       if (!selectMode) setSelectMode(true);
       else drawSelectOverlay();
-      setActionStatus(`Hauptmotiv erkannt (${timeStampHHMM()}). Bei Bedarf anpassen oder „Fertig & Hintergrund füllen“ klicken.`, 'ok');
-      showToast('Hauptmotiv automatisch erkannt.', 'ok');
+      const methodLabel = res.method === 'birefnet' ? 'BiRefNet, weiches Alpha' : 'SAM 2.1';
+      setActionStatus(`Hauptmotiv erkannt (${methodLabel} · ${timeStampHHMM()}). Bei Bedarf anpassen oder „Fertig & Hintergrund füllen“ klicken.`, 'ok');
+      showToast(`Hauptmotiv automatisch erkannt (${methodLabel}).`, 'ok');
       flashButtonSuccess(el('btn-auto-segment'), '✓ Erkannt');
     } catch (err) {
       setActionStatus('Auto-Erkennung fehlgeschlagen: ' + err.message, 'error');
@@ -3322,10 +3331,46 @@ async function boot() {
     }
   }
 
+  async function runUpscaleJob() {
+    if (!activeProjectId || aiJobRunning) return;
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    setActionStatus('Bild wird 2× geschärft …', 'busy');
+    try {
+      const res = await withBusyButton(el('btn-upscale-stage'), 'Schärfe Bild 2× …', () =>
+        apiJson(`/api/projects/${encodeURIComponent(pid)}/upscale`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scale: 2.0 }),
+        })
+      );
+      if (activeProjectId !== pid) return;
+      const stageName = res.stage_asset || 'stage.png';
+      state.assets.stage = stageName;
+      const newStageTex = await loadServerTexture(serverFileUrl(pid, stageName));
+      if (activeProjectId !== pid) { newStageTex.dispose(); return; }
+      setTextures(newStageTex, null, newStageTex.image.naturalWidth, newStageTex.image.naturalHeight);
+      const dims = (res.width && res.height) ? `${res.width}×${res.height} px` : '';
+      const modeLabel = res.backend_used === 'onnx' ? 'KI-ONNX' : 'Lanczos4';
+      setActionStatus(`Bild geschärft (${dims}, ${modeLabel} · ${timeStampHHMM()}).`, 'ok');
+      showToast(`Bild 2× geschärft (${dims}).`, 'ok');
+      flashButtonSuccess(el('btn-upscale-stage'), '✓ 2× geschärft');
+    } catch (err) {
+      setActionStatus('Bild-Schärfen fehlgeschlagen: ' + err.message, 'error');
+      showToast('Bild-Schärfen fehlgeschlagen: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
   el('btn-toggle-select').addEventListener('click', () => setSelectMode(!selectMode));
   {
     const autoBtn = el('btn-auto-segment');
     if (autoBtn) autoBtn.addEventListener('click', runAutoSegmentJob);
+    const upscaleBtn = el('btn-upscale-stage');
+    if (upscaleBtn) upscaleBtn.addEventListener('click', runUpscaleJob);
     const doneBtn = el('btn-select-done');
     if (doneBtn) doneBtn.addEventListener('click', () => setSelectMode(false));
     const doneInpBtn = el('btn-select-done-inpaint');
