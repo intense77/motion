@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-29",
+  "notes": [
+    "docu-motion arbeitet vollständig offline. Es werden keine Bild- oder Projektdaten an externe Server oder Cloud-Dienste übertragen.",
+    "Diese Übersicht dokumentiert alle im Projekt eingesetzten Drittanbieter-Bibliotheken, System-Werkzeuge und lokalen KI-Modelle. Maßgeblich sind stets die Original-Lizenztexte in den jeweiligen Paketen bzw. Modell-Ordnern.",
+    "Hinweis zu FFmpeg & Codecs: Hardware-Encoder (h264_nvenc, hevc_nvenc, av1_nvenc) nutzen die lokal installierte NVIDIA-Treiber-/NVENC-Schnittstelle. Der universelle Software-Fallback libx264 steht unter der GPL-2.0+ (VideoLAN); bei der Weitergabe von Komplett-Paketen mit gebündeltem FFmpeg sind die entsprechenden Lizenzbedingungen zu beachten."
+  ],
+  "categories": [
+    {
+      "id": "frontend",
+      "title": "1. Frontend-Bibliotheken (web/vendor/)",
+      "description": "Lokal gebündelte Browser-Bibliotheken ohne externe CDNs oder Webfonts.",
+      "items": [
+        {
+          "name": "Three.js",
+          "license": "MIT",
+          "copyright": "Copyright © 2010–2025 three.js authors",
+          "location": "web/vendor/three/",
+          "usage": "3D-Bühne, Dokument- & Parallax-Shader, 3D-Papier-Faltung und Frame-Rendering im Browser."
+        }
+      ]
+    },
+    {
+      "id": "backend",
+      "title": "2. Backend, Python-Pakete & System-Tools",
+      "description": "Lokaler Server, Bildverarbeitung, KI-Laufzeitumgebung und Video-Encoding.",
+      "items": [
+        {
+          "name": "FastAPI",
+          "license": "MIT",
+          "copyright": "Copyright © 2018 Sebastián Ramírez",
+          "location": "Python venv (requirements-base.txt)",
+          "usage": "Lokale REST-API und statische Auslieferung der Web-Oberfläche."
+        },
+        {
+          "name": "Uvicorn",
+          "license": "BSD-3-Clause",
+          "copyright": "Copyright © Encode OSS Ltd.",
+          "location": "Python venv (requirements-base.txt)",
+          "usage": "ASGI-Webserver für das lokale Backend."
+        },
+        {
+          "name": "PyTorch & TorchVision",
+          "license": "BSD-3-Clause",
+          "copyright": "Copyright © Meta Platforms, Inc. & PyTorch Contributors",
+          "location": "Python venv (requirements-ai.txt)",
+          "usage": "CUDA-/CPU-Inferenz für Tiefenschätzung (DA3) und Segmentierung (SAM 2.1) mit nativer PyTorch-SDPA."
+        },
+        {
+          "name": "OpenCV (opencv-python-headless)",
+          "license": "Apache-2.0 / MIT (Python-Wrapper)",
+          "copyright": "Copyright © OpenCV Team & Contributors",
+          "location": "Python venv (requirements-base.txt)",
+          "usage": "Bildverarbeitung, Masken-Morphologie, OpenCV-Inpainting-Fallback und Tinte-/Papier-Trennung."
+        },
+        {
+          "name": "ONNX Runtime (onnxruntime / onnxruntime-gpu)",
+          "license": "MIT",
+          "copyright": "Copyright © Microsoft Corporation",
+          "location": "Python venv (optional / KI-Setup)",
+          "usage": "Lokale ONNX-Inferenz für LaMa, BiRefNet, MAT und den optionalen 2×-Upscaler."
+        },
+        {
+          "name": "Pillow (PIL Fork)",
+          "license": "MIT-CMU (HPND)",
+          "copyright": "Copyright © 1997–2011 Secret Labs AB; © 2010–2025 Jeffrey A. Clark & Contributors",
+          "location": "Python venv (requirements-base.txt)",
+          "usage": "Bild-Import, EXIF-Orientierung, PNG/16-Bit-Verarbeitung, Masken-Pinsel und Lanczos-Skalierung."
+        },
+        {
+          "name": "NumPy",
+          "license": "BSD-3-Clause",
+          "copyright": "Copyright © 2005–2025 NumPy Developers",
+          "location": "Python venv (requirements-base.txt)",
+          "usage": "Numerische Verarbeitung von Bild-, Tiefen- und Masken-Arrays."
+        },
+        {
+          "name": "PyYAML",
+          "license": "MIT",
+          "copyright": "Copyright © 2017–2025 Ingy döt Net & Kirill Simonov",
+          "location": "Python venv (requirements-base.txt)",
+          "usage": "Einlesen der Geräteprofile in config/profiles.yaml."
+        },
+        {
+          "name": "Safetensors & Hugging Face Hub",
+          "license": "Apache-2.0",
+          "copyright": "Copyright © Hugging Face Inc.",
+          "location": "Python venv (requirements-ai.txt)",
+          "usage": "Sicheres Laden lokaler Modellgewichte im strikten Offline-Betrieb (HF_HUB_OFFLINE=1)."
+        },
+        {
+          "name": "Hilfsbibliotheken (python-multipart, Hydra, OmegaConf, einops, imageio, iopath, addict, portalocker)",
+          "license": "Apache-2.0 / MIT / BSD-3-Clause",
+          "copyright": "Jeweilige Open-Source-Autoren (siehe Paket-Metadaten in .venv)",
+          "location": "Python venv (requirements-base.txt / requirements-ai.txt)",
+          "usage": "Multipart-Datei-Uploads sowie Modell-Konfiguration und -Hilfsfunktionen für DA3 und SAM 2.1."
+        },
+        {
+          "name": "FFmpeg (inkl. NVENC & libx264)",
+          "license": "LGPL-2.1+ / GPL-2.0+ (mit libx264)",
+          "copyright": "Copyright © FFmpeg Developers; libx264 © VideoLAN",
+          "location": "System-Tool (PATH: ffmpeg)",
+          "usage": "MP4-/MOV-Video-Export aus gerenderten Einzelbildern (Hardware-Encoder h264_nvenc/hevc_nvenc/av1_nvenc oder Software-Fallback libx264).",
+          "note": "libx264 unterliegt der GPL-2.0+. Hardware-NVENC nutzt den lokal installierten NVIDIA-Treiber."
+        }
+      ]
+    },
+    {
+      "id": "models",
+      "title": "3. KI-Modelle & Gewichte (models/ & third_party/)",
+      "description": "Lokal gespeicherte Modell-Architekturen und Gewichte – ohne Online-Abruf zur Laufzeit.",
+      "items": [
+        {
+          "name": "Depth Anything 3 (DA3MONO-LARGE)",
+          "license": "Apache-2.0",
+          "copyright": "Copyright © ByteDance Seed / Depth Anything Authors",
+          "location": "third_party/depth-anything-3/ · models/da3/",
+          "usage": "Monokulare 16-Bit-Tiefenschätzung für den 3D-Parallax-Modus."
+        },
+        {
+          "name": "Segment Anything 2.1 (SAM 2.1)",
+          "license": "Apache-2.0",
+          "copyright": "Copyright © Meta Platforms, Inc. and affiliates",
+          "location": "third_party/sam2/ · models/sam2/",
+          "usage": "Interaktive Objekt-Segmentierung per Rahmen und Positiv-/Negativ-Punkten."
+        },
+        {
+          "name": "LaMa (Large Mask Inpainting)",
+          "license": "Apache-2.0",
+          "copyright": "Copyright © 2021 Samsung AI Center Moscow (Roman Suvorov et al.)",
+          "location": "models/lama/ (ONNX)",
+          "usage": "Schnelles Offline-Inpainting zum Auffüllen des Hintergrunds hinter freigestellten Motiven."
+        },
+        {
+          "name": "BiRefNet (Bilateral Reference Network)",
+          "license": "MIT",
+          "copyright": "Copyright © 2024 Peng Zheng et al.",
+          "location": "models/birefnet/ (ONNX)",
+          "usage": "1-Klick-Hauptmotiv-Erkennung mit weichem Alpha-Matting."
+        },
+        {
+          "name": "MAT (Mask-Aware Transformer)",
+          "license": "MIT (Code) / Modellgewichte gem. Quellenlizenz",
+          "copyright": "Copyright © 2022 Wenbo Li et al. (CUHK / SenseTime)",
+          "location": "models/mat/ (ONNX, optional)",
+          "usage": "Optionales 2K-HQ-Inpainting für große verdeckte Hintergrundflächen.",
+          "note": "Bei kommerzieller Nutzung Lizenzbedingungen der jeweils eingesetzten MAT-Trainingsgewichte (z. B. Places2) prüfen."
+        },
+        {
+          "name": "Optionaler Archiv-Upscaler (ONNX, z. B. Real-ESRGAN / SwinIR)",
+          "license": "BSD-3-Clause / Apache-2.0 (modellabhängig)",
+          "copyright": "Jeweilige Modell-Autoren (Fallback: Pillow Lanczos ohne Gewichte)",
+          "location": "models/upscale/ (optional)",
+          "usage": "Optionale 2×-Schärfung kleiner historischer Scans für die Bühne (Original bleibt unverändert)."
+        }
+      ]
+    }
+  ]
+}

@@ -343,11 +343,11 @@ Ziel: Den Dokument-Modus um 100 % originalgetreue, offline-fähige Brief- und Te
 
 ---
 
-## ⬜ Phase 10: In-App-Hilfesystem & Lizenz-/Drittanbieter-Verzeichnis (Priorität: Mittel)
+## ✅ Phase 10: In-App-Hilfesystem & Lizenz-/Drittanbieter-Verzeichnis (Priorität: Mittel)
 
 Ziel: Selbstständige Bedienung für Museums- und Archiv-Teams ohne externes Handbuch ermöglichen und alle Open-Source-/Modell-Lizenzen transparent und offline nachweisbar dokumentieren.
 
-### ⬜ 10.1 Offline-Hilfesystem & kontextsensitive Kurzhilfe im UI
+### ✅ 10.1 Offline-Hilfesystem & kontextsensitive Kurzhilfe im UI
 - **Maßnahme:**
   - Kompakter `?`-Hilfe-Button im Kopfbereich öffnet ein aufgeräumtes Offline-Hilfe-Modal (4-Schritte-Schnellstart für *Dokument* & *Foto-3D*, Tastenkürzel wie `Leertaste`/`Esc`/Zoom, kurze Problemlösungen wie „Ränder sauberer freistellen“ oder „Ruckelfreier Loop“).
   - Optionale kleine `?`-Info-Popovers direkt an erklärungsbedürftigen Stellen (*Tiefe berechnen*, *Hintergrund auffüllen*, *Ping-Pong-Loop*, *Ausschnitt-Fokus*) – ohne die Sidebar zu überladen.
@@ -355,7 +355,7 @@ Ziel: Selbstständige Bedienung für Museums- und Archiv-Teams ohne externes Han
 - **Betroffene Dateien:** `web/help.js` (neu), `web/index.html` (bzw. kleine Einbindung in `web/app.js`)
 - **Verifikation:** Hilfe-Modal im Offline-Betrieb öffnen, alle Abschnitte durchklicken, `Esc` schließt Modal sauber.
 
-### ⬜ 10.2 Drittanbieter- & Lizenzverzeichnis (`THIRD_PARTY_LICENSES.md` + „Über & Lizenzen“-Dialog)
+### ✅ 10.2 Drittanbieter- & Lizenzverzeichnis (`THIRD_PARTY_LICENSES.md` + „Über & Lizenzen“-Dialog)
 - **Maßnahme:**
   - Vollständiges Offline-Verzeichnis `THIRD_PARTY_LICENSES.md` (und/oder maschinenlesbares `config/licenses.json`) pflegen – gegliedert nach:
     1. **Frontend-Bibliotheken** (`web/vendor/`, z. B. Three.js)
@@ -369,32 +369,32 @@ Ziel: Selbstständige Bedienung für Museums- und Archiv-Teams ohne externes Han
 
 ---
 
-## ⬜ Phase 11: Ausstellungs-Storytelling, Look & Kamera-Verfeinerung (Priorität: Mittel)
+## ✅ Phase 11: Ausstellungs-Storytelling, Look & Kamera-Verfeinerung (Priorität: Mittel)
 
 Ziel: Clips direkt in `docu-motion` ausstellungs- und sendefertig machen – mit Bildnachweisen, mehrstufigen Kamerafahrten, subtiler Atmosphäre und Vorher/Nachher-Vergleichen.
 
-### ⬜ 11.1 Titel, Untertitel & Quellenangabe (Bauchbinde / Bildnachweis)
+### ✅ 11.1 Titel, Untertitel & Quellenangabe (Bauchbinde / Bildnachweis)
 - **Maßnahme:**
   - Optionale, typografisch saubere Text-Einblendung (Titel, Untertitel/Jahr, Quellenangabe; Position unten links/rechts/zentriert; sanftes Ein-/Ausblenden über `start_t` / `end_t`) direkt im Canvas-/Export-Rendering sowie in `project.json` speichern.
   - System-/Offline-Schriftarten (keine Webfonts), kontraststarke Lesbarkeit über dezente Hintergrund-Schattierung.
 - **Betroffene Dateien:** `web/app.js`, `web/index.html`
 - **Verifikation:** Bauchbinde in `16:9` und `9:16` anlegen -> Live-Vorschau, Reload-Persistenz und MP4-Export sind deckungsgleich.
 
-### ⬜ 11.2 Kamera-Zwischenpunkt (3-Punkt-Fahrt: Start → Zwischenstopp → Ende)
+### ✅ 11.2 Kamera-Zwischenpunkt (3-Punkt-Fahrt: Start → Zwischenstopp → Ende)
 - **Maßnahme:**
   - Optionalen mittleren Kamera-Keyframe (`mid`, inkl. Position/Zoom und kurzem Verweil-Anteil) sowie wählbare Beschleunigung (*Sanft starten & landen* vs. *Linear für Endlos-Loop*) in der Kamera-Interpolation ergänzen.
   - Im UI kompakt als aufklappbarer „Zwischenstopp hinzufügen“-Block in Tab 2 integrieren, damit der 2-Punkt-Standard simpel bleibt.
 - **Betroffene Dateien:** `web/app.js`, `web/index.html`
 - **Verifikation:** 3-Punkt-Fahrt (Totale → Detail → Ausfahrt) läuft ruckelfrei im Scrub-Slider und im Export; 2-Punkt-Altprojekte bleiben voll kompatibel.
 
-### ⬜ 11.3 Dezente 3D-Atmosphäre & historische Look-Vorlagen
+### ✅ 11.3 Dezente 3D-Atmosphäre & historische Look-Vorlagen
 - **Maßnahme:**
   - Optional zuschaltbare, tiefenabhängige 3D-Staubpartikel / dezenter Lichtschein in Three.js (im Vordergrund schneller und weicher als im Hintergrund, komplett offline und deterministisch für reproduzierbare Exporte).
   - Non-destruktive historische Look-Presets im Fragment-Shader (*Original*, *Archiv-Warm*, *Silbergelatine S/W*, *Kontrast sanft auffrischen*) als einfache Auswahl in Tab 3.
 - **Betroffene Dateien:** `web/app.js`, `web/index.html`
 - **Verifikation:** Look-Presets und Staubpartikel im Browser und im Export prüfen; Determinismus bei Frame-Export sicherstellen.
 
-### ⬜ 11.4 „Damals & Heute“ / Restaurierungs-Vergleich (Vorher/Nachher-Wipe)
+### ✅ 11.4 „Damals & Heute“ / Restaurierungs-Vergleich (Vorher/Nachher-Wipe)
 - **Maßnahme:**
   - Optionales zweites Vergleichsbild (`compare.png`, relativ im Projektordner) über `POST /api/projects/{id}/compare` hochladen und im Shader per weichem Vorhang-Wipe (horizontal/vertikal) oder sanfter Überblendung entlang `t = 0..1` animieren – kombinierbar mit leichter Kamerafahrt.
 - **Betroffene Dateien:**
@@ -408,21 +408,21 @@ Ziel: Clips direkt in `docu-motion` ausstellungs- und sendefertig machen – mit
 
 Ziel: Reibungspunkte im Archiv- und Ausstellungs-Alltag beseitigen – lokale Tiefenkorrektur, Multi-Format-Ausgabe, portabler Projektaustausch zwischen Z8 und Museum sowie einfache Clip-Sequenzen.
 
-### ⬜ 12.1 Tiefenkarte lokal korrigieren („Näher / Weiter“-Pinsel)
+### ✅ 12.1 Tiefenkarte lokal korrigieren („Näher / Weiter“-Pinsel)
 - **Maßnahme:**
   - Weichen Korrektur-Pinsel (*Näher* / *Weiter*, einstellbare Pinselgröße und Stärke) im Auswahl-/Korrektur-Overlay ergänzen, um lokale Fehleinschätzungen von `DA3` (z. B. Spiegel, Fenster, Schrift) direkt auf `depth_16bit.png` auszubessern.
   - Backend-Endpunkt `POST /api/projects/{id}/depth/paint` (mit Undo-Sicherung analog zur Maske).
 - **Betroffene Dateien:** `app/main.py`, `web/app.js` (sowie `web/index.html` für Pinsel-Toggle)
 - **Verifikation:** Einzelne Bildfläche näher/weiter malen -> 3D-Parallax reagiert sofort sichtbar, Änderung überlebt Reload.
 
-### ⬜ 12.2 Multi-Format-Export (`16:9` + `9:16`) & Vorschaubild (Thumbnail)
+### ✅ 12.2 Multi-Format-Export (`16:9` + `9:16`) & Vorschaubild (Thumbnail)
 - **Maßnahme:**
   - Option im Export-Tab, ein Projekt in einem Durchgang in mehreren Formaten (z. B. `16:9` Ausstellung + `9:16` Hochkant-Stele/Social) zu rendern, ohne manuelles Umstellen.
   - Optionale gleichzeitige Ausgabe eines Standbilds/Thumbnails (`.jpg`/`.png` bei `t = 0.5` oder aktueller Position) neben dem MP4 in `exports/`.
 - **Betroffene Dateien:** `web/app.js`, `web/index.html` (optional `app/render_export.py` für Thumbnail-Ablage)
 - **Verifikation:** Multi-Format-Export erzeugt beide MP4-Dateien plus Thumbnail sauber benannt in `exports/`.
 
-### ⬜ 12.3 1-Klick Projekt-Paket (`.zip`) für Z8 ↔ Museum
+### ✅ 12.3 1-Klick Projekt-Paket (`.zip`) für Z8 ↔ Museum
 - **Maßnahme:**
   - `GET /api/projects/{id}/bundle` verpackt den kompletten Projektordner (relative Pfade in `project.json` bleiben unverändert) als `.zip`; `POST /api/projects/import` entpackt sicher (Zip-Slip-/Größen-Schutz) und legt das Projekt lokal an.
   - Kompakter „Export (.zip)“ / „Import (.zip)“-Button in der Projektverwaltung.
@@ -435,6 +435,23 @@ Ziel: Reibungspunkte im Archiv- und Ausstellungs-Alltag beseitigen – lokale Ti
   - Kompakte Sequenz-Zusammenstellung in Tab 4 (Reihenfolge wählen, Übergangsdauer, optional Audio-Datei anhängen).
 - **Betroffene Dateien:** `app/render_export.py`, `app/main.py` (später `web/index.html` + `web/app.js`)
 - **Verifikation:** 2 Demo-Clips + kurze Audio-Datei via `POST /api/exports/sequence` -> sauberer MP4-Export mit Crossfade und Ton.
+
+---
+
+## ⬜ Phase 13: Multi-Layer-Parallax (Optionales 2. Tiefenmotiv) (Priorität: Mittel)
+
+Ziel: Klassische 3-stufige Tiefenstaffelung (*Vordergrund → Mittelgrund → Hintergrund*) für komplexe historische Szenenfotos ermöglichen (z. B. Person/Objekt ganz vorne + Bauwerk im Mittelgrund + Himmel/Stadt im Hintergrund), ohne die Einfachheit des 1-Motiv-Standards zu verlieren.
+
+### ⬜ 13.1 Optionales 2. Tiefenmotiv (Mittelgrund-Ebene + kaskadiertes Inpainting)
+- **Maßnahme:**
+  - Zweite, komplett optionale Freistell-Ebene (`mask_mid.png` + `mid_clean.png`, relative Pfade in `project.json`) im Backend unterstützen: Kaskadiertes Inpainting in fester Tiefenreihenfolge (1. Vordergrund `mask.png` aus `work.png` entfernen → sauberer Mittelgrund `mid_clean.png`; 2. `mask.png ∪ mask_mid.png` entfernen → sauberer Hintergrund `bg_clean.png`).
+  - In Three.js (`web/app.js`) ein optionales `midMesh` zwischen `mainMesh` (Hintergrund) und `fgMesh` (Vordergrund) rendern; bestehende 1-Motiv-Projekte bleiben 100 % unverändert kompatibel.
+  - Im UI (`web/index.html`) kompakt als aufklappbarer Bereich **„+ 2. Motiv-Ebene (Mittelgrund)“** unter *Motiv freistellen* integrieren (bewusst auf max. 2 Motive begrenzt, kein komplexer N-Ebenen-Editor).
+- **Betroffene Dateien:**
+  - Schritt A: `app/main.py` (Masken-/Inpaint-Erweiterung für `layer=fg|mid`)
+  - Schritt B: `web/index.html`, `web/app.js`
+- **Verifikation:** Foto mit Vordergrund-Person + Mittelgrund-Bauwerk + Himmel in 3 Ebenen trennen -> starker Porträt-Parallax läuft ohne Schlieren an beiden Kanten, Reload & MP4-Export bleiben identisch.
+
 
 
 

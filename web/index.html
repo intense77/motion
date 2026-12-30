@@ -394,6 +394,77 @@
       pointer-events: none;
       white-space: nowrap;
     }
+    #caption-overlay {
+      position: absolute;
+      pointer-events: none;
+      z-index: 2;
+    }
+    .caption-fields {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    details.doc-module {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: rgba(20, 24, 30, 0.55);
+    }
+    details.doc-module > summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text);
+      margin-bottom: 0;
+      list-style: none;
+    }
+    details.doc-module > summary::-webkit-details-marker { display: none; }
+    details.doc-module > summary::before {
+      content: '▸';
+      color: var(--muted);
+      font-size: 11px;
+      margin-right: 4px;
+      transition: transform 0.12s ease;
+    }
+    details.doc-module[open] > summary::before {
+      content: '▾';
+      color: var(--accent);
+    }
+    details.doc-module[open] > summary { margin-bottom: 8px; }
+    .doc-module-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1 1 auto;
+    }
+    .module-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      background: rgba(217, 160, 67, 0.12);
+      white-space: nowrap;
+    }
+    .transport-dur-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    #transport-duration {
+      width: 54px;
+      padding: 2px 5px;
+      font-size: 12px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
     /* SVG-Fokusfeld-Overlay: reine Einstell-Hilfe über dem Canvas, nie Teil des Exports */
     #cutout-overlay {
       position: absolute;
@@ -617,6 +688,313 @@
       margin: -14px -14px 0 -14px;
       padding: 14px 14px 8px;
     }
+    /* Offline-Hilfesystem & Info-Popovers */
+    .help-icon-btn {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      background: #14181e;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .help-icon-btn:hover { color: var(--accent); border-color: var(--accent); }
+    .help-tip-btn {
+      width: 17px;
+      height: 17px;
+      padding: 0;
+      margin-left: 5px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      vertical-align: middle;
+      color: var(--muted);
+      background: transparent;
+      border: 1px solid var(--border);
+      text-transform: none;
+      letter-spacing: 0;
+      flex-shrink: 0;
+    }
+    .help-tip-btn:hover,
+    .help-tip-btn[aria-expanded="true"] {
+      color: var(--accent);
+      border-color: var(--accent);
+      background: rgba(217, 160, 67, 0.12);
+    }
+    .btn-with-tip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn-with-tip > button:first-child { flex: 1 1 auto; }
+    .label-head-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .help-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(8, 10, 13, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .help-dialog {
+      width: min(760px, 96vw);
+      max-height: min(84vh, 760px);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .help-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 14px 18px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .help-title-wrap { display: flex; align-items: center; gap: 8px; }
+    .help-modal-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--text); }
+    .help-offline-badge {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--success);
+      color: var(--success);
+      background: rgba(111, 207, 139, 0.10);
+    }
+    .help-close-btn {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      font-size: 18px;
+      line-height: 1;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+    }
+    .help-close-btn:hover { color: var(--text); border-color: var(--border); }
+    .help-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 18px;
+      background: #14181e;
+      border-bottom: 1px solid var(--border);
+    }
+    .help-tab-btn {
+      padding: 5px 12px;
+      font-size: 12.5px;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .help-tab-btn.is-active {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: rgba(217, 160, 67, 0.12);
+      font-weight: 600;
+    }
+    .help-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .help-section-title { margin: 0; font-size: 15px; color: var(--text); }
+    .help-section-intro { margin: 0; font-size: 12.5px; color: var(--muted); }
+    .help-group {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      background: #14181e;
+    }
+    .help-group-title { margin: 0 0 8px 0; font-size: 13.5px; color: var(--accent); }
+    .help-step-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .help-step-item { display: flex; flex-direction: column; gap: 2px; }
+    .help-step-title { font-size: 13px; color: var(--text); }
+    .help-step-text { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+    .help-shortcut-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .help-shortcut-row {
+      display: grid;
+      grid-template-columns: minmax(140px, 190px) 1fr;
+      align-items: center;
+      gap: 12px;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #14181e;
+    }
+    .help-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    .help-kbd {
+      display: inline-block;
+      padding: 2px 7px;
+      font-size: 11.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--text);
+      background: #252b34;
+      border: 1px solid #3c4654;
+      border-radius: 4px;
+      box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+    }
+    .help-key-sep { color: var(--muted); font-size: 11px; }
+    .help-shortcut-desc { font-size: 12.5px; color: var(--muted); }
+    .help-note-box {
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #14181e;
+      font-size: 12.5px;
+    }
+    .help-note-box p { margin: 4px 0 0 0; color: var(--muted); }
+    .help-qa-list { display: flex; flex-direction: column; gap: 8px; }
+    .help-qa-item {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #14181e;
+    }
+    .help-qa-q { margin: 0 0 4px 0; font-size: 13px; color: var(--text); }
+    .help-qa-a { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+    .help-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 18px;
+      border-top: 1px solid var(--border);
+      background: #14181e;
+    }
+    .help-footer-hint { font-size: 12px; color: var(--muted); }
+    .help-popover {
+      position: fixed;
+      z-index: 110;
+      width: min(290px, calc(100vw - 20px));
+      padding: 10px 12px;
+      background: #20252e;
+      border: 1px solid var(--accent);
+      border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .help-popover-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .help-popover-title { font-size: 12.5px; color: var(--accent); }
+    .help-popover-close {
+      padding: 0 5px;
+      font-size: 15px;
+      line-height: 1.1;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+    }
+    .help-popover-close:hover { color: var(--text); }
+    .help-popover-body { margin: 0; font-size: 12px; color: var(--text); line-height: 1.45; }
+    .help-popover-more {
+      align-self: flex-start;
+      padding: 2px 0;
+      font-size: 11.5px;
+      background: transparent;
+      border: none;
+      color: var(--accent);
+    }
+    .help-popover-more:hover { text-decoration: underline; border: none; }
+    .help-about-meta {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #14181e;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .help-about-row {
+      display: grid;
+      grid-template-columns: minmax(115px, 145px) 1fr;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+    .help-about-key { color: var(--muted); font-weight: 600; }
+    .help-about-val { color: var(--text); word-break: break-word; }
+    .help-lic-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .help-lic-item {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .help-lic-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .help-lic-name { font-size: 12.5px; color: var(--text); }
+    .help-lic-badge {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      background: rgba(217, 160, 67, 0.10);
+      white-space: nowrap;
+    }
+    .help-lic-usage { margin: 0; font-size: 12px; color: var(--text); line-height: 1.4; }
+    .help-lic-sub { font-size: 11.5px; color: var(--muted); }
+    .help-lic-note {
+      margin-top: 2px;
+      font-size: 11.5px;
+      color: var(--warn);
+      line-height: 1.35;
+    }
+    .help-retry-btn { margin-top: 8px; }
     .hidden { display: none; }
   </style>
 </head>
@@ -632,12 +1010,13 @@
             <span id="dirty-badge" class="dirty-badge">●</span>
             <button type="button" id="btn-save-quick" class="primary">Speichern</button>
           </div>
+          <button type="button" id="btn-open-help" class="help-icon-btn" title="Hilfe &amp; Tastenkürzel (?)" aria-label="Hilfe &amp; Kurzanleitung öffnen">?</button>
         </div>
       </div>
 
       <nav class="tab-bar">
         <button type="button" class="tab-btn active" data-tab="source">1. Quelle</button>
-        <button type="button" class="tab-btn" data-tab="focus">2. Fokus</button>
+        <button type="button" class="tab-btn" data-tab="focus">2. Szene &amp; Kamera</button>
         <button type="button" class="tab-btn" data-tab="look">3. Look &amp; Timing</button>
         <button type="button" class="tab-btn" data-tab="export">4. Export</button>
       </nav>
@@ -659,6 +1038,11 @@
           <button type="button" id="btn-rename-project" disabled>Umbenennen</button>
           <button type="button" id="btn-delete-project" class="danger-outline" disabled>Projekt löschen</button>
         </div>
+        <div class="btn-grid">
+          <button type="button" id="btn-bundle-export" title="Komplettes Projekt als .zip-Paket für Transfer (z. B. Z8 ↔ Museum) herunterladen" disabled>Export (.zip)</button>
+          <button type="button" id="btn-bundle-import" title="Exportiertes Projekt-Paket (.zip) unter neuer ID lokal importieren" disabled>Import (.zip)</button>
+        </div>
+        <input id="bundle-import-file" type="file" accept=".zip,application/zip" class="hidden" />
         <div id="rename-project-row" class="inline-confirm hidden">
           <input id="rename-project-input" type="text" placeholder="Neuer Projektname" />
           <button type="button" id="btn-rename-confirm" class="primary">OK</button>
@@ -763,7 +1147,7 @@
       </fieldset>
 
       <fieldset id="depth-fieldset">
-        <legend>Tiefenwirkung vorbereiten</legend>
+        <legend>Tiefenwirkung vorbereiten <button type="button" class="help-tip-btn" data-help-tip="depth" aria-expanded="false" aria-label="Info: Tiefe berechnen" title="Was macht „Tiefe berechnen“?">?</button></legend>
         <p class="control-help">Analysiert Vorder- und Hintergrund für den 3D-Effekt.</p>
         <details>
           <summary>Erweiterte Einstellungen</summary>
@@ -777,6 +1161,27 @@
           </label>
         </details>
         <button type="button" id="btn-run-depth" class="btn-block" disabled>Tiefe berechnen</button>
+        <button type="button" id="btn-depth-paint" class="btn-block" disabled>Tiefenkarte korrigieren (Pinsel)</button>
+        <div id="depth-paint-controls" hidden>
+          <div class="tool-row">
+            <button type="button" data-tool="depth_near" disabled>▲ Näher</button>
+            <button type="button" data-tool="depth_far" disabled>▼ Weiter</button>
+          </div>
+          <label><span class="row"><span>Pinselgröße (px)</span><span id="depth-brush-size-val" class="mono">48</span></span>
+            <input id="depth-brush-size" type="range" min="8" max="200" step="4" value="48" />
+          </label>
+          <label><span class="row"><span>Stärke (%)</span><span id="depth-brush-strength-val" class="mono">18</span></span>
+            <input id="depth-brush-strength" type="range" min="5" max="60" step="1" value="18" />
+          </label>
+          <label><span class="row"><span>Tiefen-Ansicht (%)</span><span id="depth-overlay-opacity-val" class="mono">55</span></span>
+            <input id="depth-overlay-opacity" type="range" min="0" max="100" step="5" value="55" />
+          </label>
+          <div class="tool-row">
+            <button type="button" id="btn-depth-undo" disabled>↶ Strich zurück</button>
+            <button type="button" id="btn-depth-reset" disabled>Original-Tiefe</button>
+          </div>
+          <p class="control-help">Hell = näher, dunkel = weiter. Weich über Spiegel, Fenster oder Schrift malen.</p>
+        </div>
       </fieldset>
 
       <fieldset id="segment-fieldset">
@@ -795,7 +1200,10 @@
           <input id="inpaint-hq" type="checkbox" />
           Hohe Qualität (MAT / 2K, für große Flächen)
         </label>
-        <button type="button" id="btn-run-inpaint" class="btn-block" disabled>3. Hintergrund auffüllen</button>
+        <div class="btn-with-tip">
+          <button type="button" id="btn-run-inpaint" class="btn-block" disabled>3. Hintergrund auffüllen</button>
+          <button type="button" class="help-tip-btn" data-help-tip="inpaint" aria-expanded="false" aria-label="Info: Hintergrund auffüllen" title="Was macht „Hintergrund auffüllen“?">?</button>
+        </div>
 
         <details id="segment-refine-details">
           <summary>Feinkorrektur &amp; Werkzeuge (Punkte, Pfad, Rand)</summary>
@@ -856,7 +1264,7 @@
         </details>
       </fieldset>
 
-      <button type="button" class="primary btn-block" data-goto-tab="focus">Weiter zu 2. Fokus &amp; Kamera →</button>
+      <button type="button" class="primary btn-block" data-goto-tab="focus">Weiter zu 2. Szene &amp; Kamera →</button>
 
       <details>
         <summary>Testbild oder Datei ohne Server öffnen</summary>
@@ -871,16 +1279,59 @@
         </label>
         <button type="button" id="btn-demo">Demo-Urkunde laden</button>
       </details>
-
-      <details id="system-info-details">
-        <summary>Systeminfo (Technik)</summary>
-        <div id="system-info" class="status-line">Wird ermittelt …</div>
-      </details>
       </section>
 
       <section id="tab-focus" class="tab-panel hidden">
-      <fieldset id="panel-doc">
-        <legend>Ausschnitt &amp; Highlight</legend>
+        <fieldset>
+          <legend>Kamera</legend>
+          <div class="cam-pair-row">
+            <span class="cam-pair-label">Start</span>
+            <button type="button" id="btn-view-start">Ansehen</button>
+            <button type="button" id="btn-set-start">Übernehmen</button>
+          </div>
+          <div class="cam-pair-row">
+            <span class="cam-pair-label">Ende</span>
+            <button type="button" id="btn-view-end">Ansehen</button>
+            <button type="button" id="btn-set-end">Übernehmen</button>
+          </div>
+          <div class="btn-grid">
+            <button type="button" id="btn-swap-keyframes" title="Start- und End-Ansicht gegeneinander tauschen">Tauschen</button>
+            <button type="button" id="btn-reset-view">Zurücksetzen</button>
+          </div>
+          <label>
+            Bewegungsprofil
+            <select id="cam-easing">
+              <option value="ease_in_out" selected>Sanft starten &amp; landen (Standard)</option>
+              <option value="linear">Linear (für Endlos-Loop)</option>
+            </select>
+          </label>
+          <details id="cam-mid-details">
+            <summary id="cam-mid-summary">Zwischenstopp hinzufügen (3-Punkt-Fahrt)</summary>
+            <div id="cam-mid-empty" class="caption-fields">
+              <button type="button" id="btn-add-mid" class="btn-block">+ Aktuelle Ansicht als Zwischenstopp setzen</button>
+              <p class="control-help">Tipp: Wiedergabe pausieren oder Detail auf der Bühne heranzoomen und hier klicken. Der Stopp liegt in der Clip-Mitte.</p>
+            </div>
+            <div id="cam-mid-controls" class="caption-fields hidden">
+              <div class="cam-pair-row">
+                <span class="cam-pair-label">Mitte</span>
+                <button type="button" id="btn-view-mid">Ansehen</button>
+                <button type="button" id="btn-set-mid">Neu übernehmen</button>
+              </div>
+              <label><span class="row"><span>Verweil-Anteil am Stopp</span><span id="val-mid-hold" class="mono">15 %</span></span>
+                <input id="cam-mid-hold" type="range" min="0" max="40" step="5" value="15" />
+              </label>
+              <button type="button" id="btn-remove-mid" class="danger-outline btn-block">Zwischenstopp entfernen</button>
+            </div>
+          </details>
+          <p class="control-help">Im Bild ziehen verschiebt die Ansicht, Mausrad zoomt.</p>
+          <div id="cam-status" class="status-line"></div>
+        </fieldset>
+
+      <details id="panel-doc" class="doc-module">
+        <summary>
+          <span class="doc-module-title">Ausschnitt &amp; Highlight <button type="button" class="help-tip-btn" data-help-tip="cutout" aria-expanded="false" aria-label="Info: Ausschnitt-Fokus" title="Was ist der Ausschnitt-Fokus?">?</button></span>
+          <span id="badge-doc" class="module-badge hidden">Aktiv</span>
+        </summary>
         <label class="row-inline">
           <input id="cutout-enabled" type="checkbox" checked />
           Ausschnitt schweben lassen
@@ -903,7 +1354,6 @@
         <label><span class="row"><span>Abdunklung außen</span><span id="dim-mode-hint" style="font-size: 12px; color: var(--muted);"></span><span id="val-dim" class="mono"></span></span>
           <input id="dim-strength" type="range" min="0.00" max="0.80" step="0.02" value="0.46" />
         </label>
-        <p class="control-help">Das Umfeld wird abgedunkelt, damit der herausgehobene Ausschnitt sichtbar bleibt.</p>
         <details id="doc-position-details">
           <summary>Position &amp; Größe (Feinwerte)</summary>
           <label><span class="row"><span>X</span><span id="val-cx" class="mono"></span></span>
@@ -919,10 +1369,13 @@
             <input id="cut-h" type="range" min="0.08" max="0.65" step="0.01" value="0.30" />
           </label>
         </details>
-      </fieldset>
+      </details>
 
-      <fieldset id="panel-handwriting">
-        <legend>Brief entsteht (Schreib-Animation)</legend>
+      <details id="panel-handwriting" class="doc-module">
+        <summary>
+          <span class="doc-module-title">Brief entsteht (Schreib-Animation)</span>
+          <span id="badge-hw" class="module-badge hidden">Aktiv</span>
+        </summary>
         <label class="row-inline">
           <input id="hw-enabled" type="checkbox" />
           Tinte zeilenweise erscheinen lassen
@@ -934,6 +1387,14 @@
         </label>
         <label><span class="row"><span>Kanten-Weichheit</span><span id="val-hw-soft" class="mono">25 %</span></span>
           <input id="hw-softness" type="range" min="0.005" max="0.080" step="0.005" value="0.025" />
+        </label>
+        <label><span class="row"><span>Lesezeit am Ende (Sek.)</span><span id="val-hw-hold" class="mono">1,5 s</span></span>
+          <input id="hw-end-hold" type="range" min="0" max="8" step="0.5" value="1.5" />
+        </label>
+        <p class="control-help">Verlängert automatisch die Clip-Dauer und hält den fertigen Brief am Ende sichtbar.</p>
+        <label class="row-inline">
+          <input id="hw-zoom-out-end" type="checkbox" checked />
+          Am Ende auf ganzen Brief herausfahren
         </label>
         <label class="row-inline">
           <input id="hw-follow-cam" type="checkbox" checked />
@@ -954,10 +1415,13 @@
           </label>
           <p class="control-help">Nach Änderungen an Empfindlichkeit, Winkel oder Ausschnitt erneut „Tinte &amp; Papier analysieren“ klicken.</p>
         </details>
-      </fieldset>
+      </details>
 
-      <fieldset id="panel-annotations">
-        <legend>Hervorhebungen (Zeilen &amp; Worte)</legend>
+      <details id="panel-annotations" class="doc-module">
+        <summary>
+          <span class="doc-module-title">Hervorhebungen (Zeilen &amp; Worte)</span>
+          <span id="badge-ann" class="module-badge hidden">Aktiv</span>
+        </summary>
         <div class="btn-grid">
           <label>
             Form
@@ -981,12 +1445,12 @@
         </label>
         <div class="ann-time-row">
           <label>
-            Start (0–0.95)
-            <input id="ann-start-t" type="number" min="0" max="0.95" step="0.05" value="0.15" />
+            Start (Sek.)
+            <input id="ann-start-t" type="number" min="0" max="30" step="0.2" value="0.9" />
           </label>
           <label>
-            Ende (0.05–1)
-            <input id="ann-end-t" type="number" min="0.05" max="1" step="0.05" value="0.55" />
+            Ende (Sek.)
+            <input id="ann-end-t" type="number" min="0.2" max="30" step="0.2" value="3.3" />
           </label>
         </div>
         <div class="btn-grid">
@@ -996,10 +1460,13 @@
         <div id="ann-status" class="status-line"></div>
         <div id="ann-list" class="ann-list"></div>
         <button type="button" id="btn-ann-clear" class="danger-outline btn-block hidden">Alle Hervorhebungen entfernen</button>
-      </fieldset>
+      </details>
 
-      <fieldset id="panel-paperfold">
-        <legend>3D-Papier-Faltung</legend>
+      <details id="panel-paperfold" class="doc-module">
+        <summary>
+          <span class="doc-module-title">3D-Papier-Faltung</span>
+          <span id="badge-fold" class="module-badge hidden">Aktiv</span>
+        </summary>
         <label class="row-inline">
           <input id="fold-enabled" type="checkbox" />
           Brief dreifach gefaltet auffalten
@@ -1008,7 +1475,7 @@
           <input id="fold-seal" type="checkbox" checked />
           Wachssiegel auf der Rückseite zeigen
         </label>
-      </fieldset>
+      </details>
 
       <fieldset id="panel-parallax" class="hidden">
         <legend>3D-Tiefenwirkung</legend>
@@ -1035,48 +1502,130 @@
         </details>
       </fieldset>
 
-        <fieldset>
-          <legend>Kamera</legend>
-          <div class="cam-pair-row">
-            <span class="cam-pair-label">Start</span>
-            <button type="button" id="btn-view-start">Ansehen</button>
-            <button type="button" id="btn-set-start">Übernehmen</button>
-          </div>
-          <div class="cam-pair-row">
-            <span class="cam-pair-label">Ende</span>
-            <button type="button" id="btn-view-end">Ansehen</button>
-            <button type="button" id="btn-set-end">Übernehmen</button>
-          </div>
-          <div class="btn-grid">
-            <button type="button" id="btn-swap-keyframes" title="Start- und End-Ansicht gegeneinander tauschen">Tauschen</button>
-            <button type="button" id="btn-reset-view">Zurücksetzen</button>
-          </div>
-          <p class="control-help">Im Bild ziehen verschiebt die Ansicht, Mausrad zoomt. „Übernehmen“ merkt sich die aktuelle Ansicht als Start- oder End-Punkt.</p>
-          <div id="cam-status" class="status-line"></div>
-        </fieldset>
         <button type="button" class="primary btn-block" data-goto-tab="look">Weiter zu 3. Look &amp; Timing →</button>
       </section>
 
       <section id="tab-look" class="tab-panel hidden">
         <fieldset>
           <legend>Optik &amp; Look</legend>
+          <label>
+            Historischer Look
+            <select id="look-preset">
+              <option value="original" selected>Original (unverändert)</option>
+              <option value="archive_warm">Archiv-Warm</option>
+              <option value="silver_gelatin">Silbergelatine S/W</option>
+              <option value="soft_contrast">Kontrast sanft auffrischen</option>
+            </select>
+          </label>
           <label><span class="row"><span>Hintergrund-Unschärfe</span><span id="val-dof" class="mono"></span></span>
             <input id="dof-amount" type="range" min="0.000" max="0.035" step="0.001" value="0.018" />
           </label>
-          <p class="control-help">Weicher Unschärfe-Hof um das scharfe Zentrum – wie bei einer Nahaufnahme.</p>
           <label><span class="row"><span>Filmkorn</span><span id="val-grain" class="mono"></span></span>
             <input id="grain-amount" type="range" min="0.000" max="0.250" step="0.005" value="0.020" />
           </label>
-          <p class="control-help">Feines Korn wie auf altem Filmmaterial.</p>
           <label><span class="row"><span>Vignette</span><span id="val-vig" class="mono"></span></span>
             <input id="vignette-amount" type="range" min="0.00" max="0.65" step="0.02" value="0.22" />
           </label>
-          <p class="control-help">Ecken werden dunkler – lenkt den Blick zur Bildmitte.</p>
           <label class="row-inline">
             <input id="handheld" type="checkbox" checked />
             Dezentes Kamera-Atmen
           </label>
-          <p class="control-help">Ganz leichte Kamera-Bewegung, als würde jemand filmen.</p>
+          <label class="row-inline">
+            <input id="atmosphere-enabled" type="checkbox" />
+            3D-Atmosphäre (Staubpartikel &amp; Lichtschein)
+          </label>
+          <div id="atmosphere-controls" class="caption-fields hidden">
+            <label><span class="row"><span>Atmosphäre-Stärke</span><span id="val-atmo" class="mono">45 %</span></span>
+              <input id="atmosphere-amount" type="range" min="0.10" max="1.00" step="0.05" value="0.45" />
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset id="panel-compare">
+          <legend>Vorher / Nachher (Damals &amp; Heute)</legend>
+          <input id="compare-file-input" type="file" accept="image/*" class="hidden" />
+          <div class="btn-row">
+            <button type="button" id="btn-compare-upload">Vergleichsbild wählen …</button>
+            <button type="button" id="btn-compare-delete" class="hidden">Entfernen</button>
+          </div>
+          <p id="compare-status" class="control-help">Zweites deckungsgleiches Bild (z. B. Heute / nach Restaurierung) für Vorher/Nachher-Wipe laden.</p>
+          <div id="compare-controls" class="caption-fields hidden">
+            <label class="row-inline">
+              <input id="compare-enabled" type="checkbox" />
+              Vergleichs-Animation aktiv
+            </label>
+            <label>
+              Übergang
+              <select id="compare-mode">
+                <option value="wipe_h" selected>Vorhang horizontal (links → rechts)</option>
+                <option value="wipe_v">Vorhang vertikal (oben → unten)</option>
+                <option value="fade">Sanfte Überblendung</option>
+              </select>
+            </label>
+            <div id="compare-wipe-opts">
+              <label><span class="row"><span>Kanten-Weichheit</span><span id="val-compare-soft" class="mono">20 %</span></span>
+                <input id="compare-softness" type="range" min="0.005" max="0.200" step="0.005" value="0.040" />
+              </label>
+              <label class="row-inline">
+                <input id="compare-divider" type="checkbox" checked />
+                Dezente Trennlinie anzeigen
+              </label>
+            </div>
+            <label class="row-inline">
+              <input id="compare-reverse" type="checkbox" />
+              Richtung umkehren (Nachher → Vorher)
+            </label>
+            <div class="ann-time-row">
+              <label>
+                Start (Sek.)
+                <input id="compare-start-t" type="number" min="0" max="30" step="0.2" value="0.5" />
+              </label>
+              <label>
+                Ende (Sek.)
+                <input id="compare-end-t" type="number" min="0.2" max="30" step="0.2" value="5.5" />
+              </label>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset id="panel-caption">
+          <legend>Titel &amp; Bildnachweis (Bauchbinde)</legend>
+          <label class="row-inline">
+            <input id="caption-enabled" type="checkbox" />
+            Bauchbinde / Bildnachweis einblenden
+          </label>
+          <div id="caption-fields" class="caption-fields hidden">
+            <label>
+              Titel
+              <input id="caption-title" type="text" maxlength="120" placeholder="z. B. Urkunde von 1848" />
+            </label>
+            <label>
+              Untertitel / Jahr
+              <input id="caption-subtitle" type="text" maxlength="140" placeholder="z. B. Stadtarchiv, 18. März 1848" />
+            </label>
+            <label>
+              Quellenangabe / Bildnachweis
+              <input id="caption-credit" type="text" maxlength="140" placeholder="z. B. Sammlung Historisches Museum" />
+            </label>
+            <label>
+              Position
+              <select id="caption-position">
+                <option value="bottom_left" selected>Unten links</option>
+                <option value="bottom_center">Unten zentriert</option>
+                <option value="bottom_right">Unten rechts</option>
+              </select>
+            </label>
+            <div class="ann-time-row">
+              <label>
+                Einblenden ab (Sek.)
+                <input id="caption-start-t" type="number" min="0" max="30" step="0.2" value="0.5" />
+              </label>
+              <label>
+                Ausblenden bis (Sek.)
+                <input id="caption-end-t" type="number" min="0.2" max="30" step="0.2" value="5.3" />
+              </label>
+            </div>
+          </div>
         </fieldset>
 
         <fieldset>
@@ -1087,7 +1636,7 @@
           </label>
           <p class="control-help">Wie lang das Video wird. Länger = sanftere Bewegung.</p>
           <label>
-            Endlosschleife
+            <span class="label-head-row">Endlosschleife <button type="button" class="help-tip-btn" data-help-tip="loop" aria-expanded="false" aria-label="Info: Endlosschleife" title="Ping-Pong vs. Überblendung">?</button></span>
             <select id="export-loop-mode">
               <option value="none" selected>Kein Loop (einmalig)</option>
               <option value="pingpong">Ping-Pong (hin &amp; zurück)</option>
@@ -1132,6 +1681,36 @@
             </select>
           </label>
           <p class="control-help">1080×1920 ist hochkant – z. B. für Social Media.</p>
+          <label class="row-inline">
+            <input id="export-multi-format" type="checkbox" />
+            Multi-Format-Export (mehrere Formate in einem Durchgang)
+          </label>
+          <div id="export-multi-options" hidden>
+            <label class="row-inline"><input type="checkbox" data-export-fmt="1920x1080" data-export-tag="16x9" checked /> 1920×1080 (16:9 Ausstellung)</label>
+            <label class="row-inline"><input type="checkbox" data-export-fmt="1080x1920" data-export-tag="9x16" checked /> 1080×1920 (9:16 Hochkant / Stele)</label>
+            <label class="row-inline"><input type="checkbox" data-export-fmt="1080x1080" data-export-tag="1x1" /> 1080×1080 (1:1 Quadrat)</label>
+            <label class="row-inline"><input type="checkbox" data-export-fmt="1280x720" data-export-tag="720p" /> 1280×720 (16:9 kompakt)</label>
+          </div>
+          <label class="row-inline">
+            <input id="export-thumb-enable" type="checkbox" />
+            Vorschaubild (Thumbnail) mit ausgeben
+          </label>
+          <div id="export-thumb-options" hidden>
+            <label class="row-inline">
+              <span>Zeitpunkt</span>
+              <select id="export-thumb-pos">
+                <option value="mid" selected>Mitte (50 %)</option>
+                <option value="current">Aktuelle Position</option>
+              </select>
+            </label>
+            <label class="row-inline">
+              <span>Bildformat</span>
+              <select id="export-thumb-format">
+                <option value="jpg" selected>JPG (kompakt)</option>
+                <option value="png">PNG (verlustfrei)</option>
+              </select>
+            </label>
+          </div>
           <label>
             Videoqualität
             <select id="export-quality-preset">
@@ -1205,6 +1784,7 @@
           <button type="button" id="btn-cam-fit" title="Ansicht zurücksetzen">↺</button>
         </div>
         <div id="safe-frame"><div id="safe-frame-label"></div></div>
+        <canvas id="caption-overlay" class="hidden" aria-hidden="true"></canvas>
         <svg id="cutout-overlay" aria-hidden="true">
           <polygon id="cutout-poly-bg" points="" />
           <polygon id="cutout-poly" points="" />
@@ -1226,11 +1806,17 @@
         <button type="button" id="btn-scrub-start" class="scrub-end-btn" title="Zum Start (0 %) springen">Start</button>
         <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" />
         <button type="button" id="btn-scrub-end" class="scrub-end-btn" title="Zum Ende (100 %) springen">Ende</button>
-        <span id="time-readout" class="mono">0.0 / 6.0 s</span>
+        <span id="time-readout" class="mono">0.0 s</span>
+        <span class="transport-dur-wrap" title="Clip-Dauer in Sekunden (synchron zu Tab 3)">
+          <span>/</span>
+          <input id="transport-duration" type="number" min="1" max="30" step="0.5" value="6" aria-label="Clip-Dauer in Sekunden" />
+          <span>s</span>
+        </span>
       </div>
     </main>
   </div>
 
   <script type="module" src="./app.js"></script>
+  <script type="module" src="./help.js"></script>
 </body>
 </html>

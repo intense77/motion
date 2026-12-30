@@ -318,6 +318,79 @@ const FG_VERT = `
   }
 `;
 
+// Gemeinsame non-destruktive historische Look-Presets (Phase 11.3):
+// 0 = Original, 1 = Archiv-Warm, 2 = Silbergelatine S/W, 3 = Kontrast sanft auffrischen
+const LOOK_PRESET_INDEX = {
+  original: 0,
+  archive_warm: 1,
+  silver_gelatin: 2,
+  soft_contrast: 3,
+};
+
+const LOOK_PRESET_GLSL = `
+  vec3 applyLookPreset(vec3 col, float preset) {
+    if (preset < 0.5) return col;
+    float luma = dot(col, vec3(0.299, 0.587, 0.114));
+    if (preset < 1.5) {
+      // Archiv-Warm: dezente warme Patina, leicht gedämpfte Sättigung, sanfte Tiefen
+      vec3 muted = mix(vec3(luma), col, 0.84);
+      vec3 warm = muted * vec3(1.055, 1.005, 0.905) + vec3(0.014, 0.008, -0.004);
+      vec3 scurve = warm * warm * (3.0 - 2.0 * warm);
+      return clamp(mix(warm, scurve, 0.16), 0.0, 1.0);
+    }
+    if (preset < 2.5) {
+      // Silbergelatine S/W: feine Tonwert-S-Kurve + dezenter warmer Papier-Glanz in Lichtern
+      float c = mix(luma, luma * luma * (3.0 - 2.0 * luma), 0.28);
+      vec3 darkTint = vec3(0.97, 0.98, 1.01);
+      vec3 lightTint = vec3(1.02, 1.005, 0.965);
+      return clamp(vec3(c) * mix(darkTint, lightTint, smoothstep(0.18, 0.85, c)), 0.0, 1.0);
+    }
+    // Kontrast sanft auffrischen: leichte S-Kurve + dezente Farbauffrischung ohne Clipping
+    vec3 scurve = col * col * (3.0 - 2.0 * col);
+    vec3 boosted = mix(col, scurve, 0.26);
+    float bLuma = dot(boosted, vec3(0.299, 0.587, 0.114));
+    return clamp(mix(vec3(bLuma), boosted, 1.08), 0.0, 1.0);
+  }
+`;
+
+// Vorher/Nachher-Vergleich („Damals & Heute“, Phase 11.4):
+// 0 = horizontaler Vorhang, 1 = vertikaler Vorhang, 2 = sanfte Überblendung
+const COMPARE_MODE_INDEX = {
+  wipe_h: 0,
+  wipe_v: 1,
+  fade: 2,
+};
+
+const COMPARE_GLSL = `
+  vec3 applyCompareBlend(
+    vec3 baseCol,
+    vec3 cmpCol,
+    vec2 uv,
+    float enabled,
+    float mode,
+    float progress,
+    float softness,
+    float divider
+  ) {
+    if (enabled < 0.5) return baseCol;
+    float p = clamp(progress, 0.0, 1.0);
+    if (mode > 1.5) {
+      return mix(baseCol, cmpCol, p);
+    }
+    float coord = (mode < 0.5) ? uv.x : (1.0 - uv.y);
+    float s = max(0.002, softness);
+    float edgePos = mix(-s, 1.0 + s, p);
+    float mask = 1.0 - smoothstep(edgePos - s, edgePos + s, coord);
+    vec3 mixed = mix(baseCol, cmpCol, mask);
+    if (divider > 0.5 && p > 0.005 && p < 0.995) {
+      float lineDist = abs(coord - edgePos);
+      float lineAlpha = (1.0 - smoothstep(0.001, 0.0035, lineDist)) * 0.65;
+      mixed = mix(mixed, vec3(0.96, 0.94, 0.89), lineAlpha);
+    }
+    return mixed;
+  }
+`;
+
 const FG_FRAG = `
   uniform sampler2D uMap;
   uniform sampler2D uMaskMap;
@@ -325,8 +398,17 @@ const FG_FRAG = `
   uniform float uGrainAmount;
   uniform float uGrainSize;
   uniform float uVignetteAmount;
+  uniform float uLookPreset;
   uniform float uTime;
+  uniform sampler2D uCompareMap;
+  uniform float uCompareEnabled;
+  uniform float uCompareMode;
+  uniform float uCompareProgress;
+  uniform float uCompareSoftness;
+  uniform float uCompareDivider;
   varying vec2 vUv;
+${LOOK_PRESET_GLSL}
+${COMPARE_GLSL}
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -375,6 +457,13 @@ const FG_FRAG = `
       }
     }
 
+    if (uCompareEnabled > 0.5) {
+      vec3 cmpCol = texture2D(uCompareMap, vUv).rgb;
+      col = applyCompareBlend(col, cmpCol, vUv, uCompareEnabled, uCompareMode, uCompareProgress, uCompareSoftness, uCompareDivider);
+    }
+
+    col = applyLookPreset(col, uLookPreset);
+
     float vigDist = length((vUv - 0.5) * vec2(1.05, 1.0));
     col *= 1.0 - smoothstep(0.42, 0.96, vigDist) * uVignetteAmount;
 
@@ -400,6 +489,7 @@ const MAIN_FRAG = `
   uniform float uGrainAmount;
   uniform float uGrainSize;
   uniform float uVignetteAmount;
+  uniform float uLookPreset;
   uniform float uTime;
   uniform sampler2D uPaperClean;
   uniform sampler2D uInkMask;
@@ -407,22 +497,30 @@ const MAIN_FRAG = `
   uniform float uRevealEnabled;
   uniform float uRevealProgress;
   uniform float uRevealSoftness;
+  uniform sampler2D uCompareMap;
+  uniform float uCompareEnabled;
+  uniform float uCompareMode;
+  uniform float uCompareProgress;
+  uniform float uCompareSoftness;
+  uniform float uCompareDivider;
   varying vec2 vUv;
+${LOOK_PRESET_GLSL}
+${COMPARE_GLSL}
 
-  vec3 sampleBlur(vec2 uv, float r) {
+  vec3 sampleBlur(sampler2D tex, vec2 uv, float r) {
     if (r < 0.00025) {
-      return texture2D(uMap, uv).rgb;
+      return texture2D(tex, uv).rgb;
     }
     vec2 aspectScale = vec2(1.0 / max(uAspect, 0.25), 1.0);
-    vec3 sum = texture2D(uMap, uv).rgb * 0.20;
-    sum += texture2D(uMap, clamp(uv + vec2( 1.0,  0.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uMap, clamp(uv + vec2(-1.0,  0.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uMap, clamp(uv + vec2( 0.0,  1.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uMap, clamp(uv + vec2( 0.0, -1.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uMap, clamp(uv + vec2( 0.7,  0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uMap, clamp(uv + vec2(-0.7,  0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uMap, clamp(uv + vec2( 0.7, -0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
-    sum += texture2D(uMap, clamp(uv + vec2(-0.7, -0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    vec3 sum = texture2D(tex, uv).rgb * 0.20;
+    sum += texture2D(tex, clamp(uv + vec2( 1.0,  0.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(tex, clamp(uv + vec2(-1.0,  0.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(tex, clamp(uv + vec2( 0.0,  1.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(tex, clamp(uv + vec2( 0.0, -1.0) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(tex, clamp(uv + vec2( 0.7,  0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(tex, clamp(uv + vec2(-0.7,  0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(tex, clamp(uv + vec2( 0.7, -0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
+    sum += texture2D(tex, clamp(uv + vec2(-0.7, -0.7) * r * aspectScale, 0.0, 1.0)).rgb * 0.10;
     return sum;
   }
 
@@ -435,7 +533,7 @@ const MAIN_FRAG = `
   void main() {
     float focusDist = length((vUv - uFocusUv) * vec2(uAspect, 1.0));
     float blurR = clamp(max(0.0, focusDist - uFocusRadius) * uDofAmount, 0.0, 0.012);
-    vec3 col = sampleBlur(vUv, blurR);
+    vec3 col = sampleBlur(uMap, vUv, blurR);
 
     // „Brief entsteht“-Reveal (Phase 9.2): organischer Faser-Rand + dezente feuchte Tinte
     if (uRevealEnabled > 0.5) {
@@ -449,6 +547,12 @@ const MAIN_FRAG = `
                     * (1.0 - smoothstep(uRevealProgress - soft * 0.3, uRevealProgress + soft * 0.6, revealT));
       vec3 wetInkCol = col * (1.0 - 0.14 * wetBand * inkAlpha);
       col = mix(paperCol, wetInkCol, clamp(inkAlpha * revealed, 0.0, 1.0));
+    }
+
+    // „Damals & Heute“ / Restaurierungs-Vergleich (Phase 11.4)
+    if (uCompareEnabled > 0.5) {
+      vec3 cmpCol = sampleBlur(uCompareMap, vUv, blurR);
+      col = applyCompareBlend(col, cmpCol, vUv, uCompareEnabled, uCompareMode, uCompareProgress, uCompareSoftness, uCompareDivider);
     }
 
     // Umfeld-Abdunklung außerhalb des Highlight-Rechtecks
@@ -467,6 +571,9 @@ const MAIN_FRAG = `
     float onLineY = 1.0 - smoothstep(0.001, 0.008, abs(vUv.y - uHighlightRect.y));
     float lineMask = onLineX * onLineY * uHighlightEnabled;
     col = mix(col, vec3(0.92, 0.68, 0.25), lineMask * 0.72);
+
+    // Historischer Look (non-destruktiv)
+    col = applyLookPreset(col, uLookPreset);
 
     // Vignette
     float vigDist = length((vUv - 0.5) * vec2(1.05, 1.0));
@@ -498,8 +605,17 @@ const CUTOUT_FRAG = `
   uniform float uGrainAmount;
   uniform float uGrainSize;
   uniform float uVignetteAmount;
+  uniform float uLookPreset;
   uniform float uTime;
+  uniform sampler2D uCompareMap;
+  uniform float uCompareEnabled;
+  uniform float uCompareMode;
+  uniform float uCompareProgress;
+  uniform float uCompareSoftness;
+  uniform float uCompareDivider;
   varying vec2 vUv;
+${LOOK_PRESET_GLSL}
+${COMPARE_GLSL}
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -510,6 +626,11 @@ const CUTOUT_FRAG = `
   void main() {
     vec2 sampleUv = mix(uUvMin, uUvMax, vUv);
     vec3 col = texture2D(uMap, sampleUv).rgb;
+    if (uCompareEnabled > 0.5) {
+      vec3 cmpCol = texture2D(uCompareMap, sampleUv).rgb;
+      col = applyCompareBlend(col, cmpCol, sampleUv, uCompareEnabled, uCompareMode, uCompareProgress, uCompareSoftness, uCompareDivider);
+    }
+    col = applyLookPreset(col, uLookPreset);
 
     // Vignette über der Dokument-UV – exakt dieselbe Formel wie in MAIN_FRAG
     float vigDist = length((sampleUv - 0.5) * vec2(1.05, 1.0));
@@ -597,17 +718,25 @@ async function boot() {
       vignetteAmount: 0.22,
       highlightAlways: false,
       handheld: true,
+      lookPreset: 'original',
+      atmosphereEnabled: false,
+      atmosphereAmount: 0.45,
     },
     keyframes: {
       // Abgestimmter Doku-Standard (synchron zu app/main.py): ruhiger
       // frontaler Push-in mit leichtem seitlichem Winkelwechsel.
       start: { pos: [-0.06, 0.01, 1.54], target: [0.0, 0.0, 0.0], fov: 34 },
       end: { pos: [0.06, -0.01, 1.40], target: [0.0, 0.0, 0.0], fov: 33 },
+      mid: null,
+      midHold: 0.15,
+      easing: 'ease_in_out',
     },
     handwriting: {
       enabled: false,
       sensitivity: 0.5,
       softness: 0.025,
+      endHoldSec: 1.5,
+      zoomOutEnd: true,
       angle: 15,
       followCam: true,
       useCutoutRoi: false,
@@ -618,12 +747,255 @@ async function boot() {
       enabled: false,
       showSeal: true,
     },
+    caption: {
+      enabled: false,
+      title: '',
+      subtitle: '',
+      credit: '',
+      position: 'bottom_left',
+      start_t: 0.08,
+      end_t: 0.88,
+    },
+    compare: {
+      enabled: false,
+      mode: 'wipe_h',
+      softness: 0.04,
+      reverse: false,
+      divider: true,
+      start_t: 0.08,
+      end_t: 0.92,
+    },
   };
+  let captionVersion = 0;
+  let lastCaptionPreviewKey = '';
+  let safeFrameRect = { left: 0, top: 0, width: 0, height: 0 };
+
+  function normalizeCompare(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const validModes = ['wipe_h', 'wipe_v', 'fade'];
+    const mode = validModes.includes(src.mode) ? src.mode : 'wipe_h';
+    let soft = typeof src.softness === 'number' && Number.isFinite(src.softness) ? src.softness : 0.04;
+    soft = Math.max(0.005, Math.min(0.20, soft));
+    let s = typeof src.start_t === 'number' && Number.isFinite(src.start_t) ? src.start_t : 0.08;
+    let e = typeof src.end_t === 'number' && Number.isFinite(src.end_t) ? src.end_t : 0.92;
+    s = Math.max(0, Math.min(0.95, s));
+    e = Math.max(s + 0.05, Math.min(1.0, e));
+    return {
+      enabled: !!src.enabled,
+      mode,
+      softness: Math.round(soft * 1000) / 1000,
+      reverse: !!src.reverse,
+      divider: src.divider !== false,
+      start_t: Math.round(s * 100) / 100,
+      end_t: Math.round(e * 100) / 100,
+    };
+  }
+
+  function normalizeCaption(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const validPos = ['bottom_left', 'bottom_center', 'bottom_right'];
+    const pos = validPos.includes(src.position) ? src.position : 'bottom_left';
+    let s = typeof src.start_t === 'number' && Number.isFinite(src.start_t) ? src.start_t : 0.08;
+    let e = typeof src.end_t === 'number' && Number.isFinite(src.end_t) ? src.end_t : 0.88;
+    s = Math.max(0, Math.min(0.95, s));
+    e = Math.max(s + 0.05, Math.min(1.0, e));
+    return {
+      enabled: !!src.enabled,
+      title: typeof src.title === 'string' ? src.title.slice(0, 120) : '',
+      subtitle: typeof src.subtitle === 'string' ? src.subtitle.slice(0, 140) : '',
+      credit: typeof src.credit === 'string' ? src.credit.slice(0, 140) : '',
+      position: pos,
+      start_t: Math.round(s * 100) / 100,
+      end_t: Math.round(e * 100) / 100,
+    };
+  }
+
+  function hasCaptionText(cap) {
+    if (!cap || !cap.enabled) return false;
+    return !!(
+      (cap.title && cap.title.trim())
+      || (cap.subtitle && cap.subtitle.trim())
+      || (cap.credit && cap.credit.trim())
+    );
+  }
+
+  function computeCaptionAlpha(progress, startT, endT) {
+    const s = Math.max(0, Math.min(0.95, Number(startT) || 0));
+    const e = Math.max(s + 0.05, Math.min(1.0, Number(endT) || 1));
+    if (progress < s || progress > e) return 0;
+    const span = e - s;
+    const fade = Math.min(0.08, span * 0.25);
+    let a = 1;
+    if (s > 0.001 && progress < s + fade) {
+      const u = Math.max(0, Math.min(1, (progress - s) / fade));
+      a = Math.min(a, u * u * (3 - 2 * u));
+    }
+    if (e < 0.999 && progress > e - fade) {
+      const u = Math.max(0, Math.min(1, (e - progress) / fade));
+      a = Math.min(a, u * u * (3 - 2 * u));
+    }
+    return a;
+  }
+
+  function wrapCaptionLines(ctx, text, maxWidth) {
+    const clean = String(text || '').trim().replace(/\s+/g, ' ');
+    if (!clean) return [];
+    const words = clean.split(' ');
+    const lines = [];
+    let current = words[0];
+    for (let i = 1; i < words.length; i++) {
+      const test = current + ' ' + words[i];
+      if (ctx.measureText(test).width <= maxWidth) {
+        current = test;
+      } else {
+        lines.push(current);
+        current = words[i];
+      }
+    }
+    lines.push(current);
+    return lines;
+  }
+
+  // Gemeinsamer 2D-Renderer für Bauchbinde / Bildnachweis (Vorschau im Safe-Frame & MP4-Export)
+  function drawCaptionOverlay(ctx, w, h, cap, progress) {
+    if (!hasCaptionText(cap) || w < 4 || h < 4) return;
+    const alpha = computeCaptionAlpha(progress, cap.start_t, cap.end_t);
+    if (alpha <= 0.002) return;
+
+    const ref = Math.min(w, h);
+    const fontFamily = 'system-ui, -apple-system, "Segoe UI", Roboto, "Liberation Sans", sans-serif';
+    const titleSize = Math.max(12, Math.round(ref * 0.036));
+    const subSize = Math.max(10, Math.round(ref * 0.0235));
+    const creditSize = Math.max(9, Math.round(ref * 0.018));
+
+    const pos = cap.position || 'bottom_left';
+    const isPortrait = w < h;
+    const marginX = Math.round(w * (isPortrait ? 0.065 : 0.055));
+    const marginBottom = Math.round(h * 0.052);
+    const barGap = Math.round(ref * 0.016);
+    const barW = Math.max(2, Math.round(ref * 0.0042));
+    const maxTextW = Math.max(60, w - marginX * 2 - (pos === 'bottom_center' ? 0 : barW + barGap));
+
+    const blocks = [];
+    if (cap.title && cap.title.trim()) {
+      ctx.font = `600 ${titleSize}px ${fontFamily}`;
+      const lines = wrapCaptionLines(ctx, cap.title, maxTextW);
+      blocks.push({ kind: 'title', lines, size: titleSize, lineH: Math.round(titleSize * 1.24), font: ctx.font, color: '#f8fafc', gapAfter: Math.round(ref * 0.007) });
+    }
+    if (cap.subtitle && cap.subtitle.trim()) {
+      ctx.font = `400 ${subSize}px ${fontFamily}`;
+      const lines = wrapCaptionLines(ctx, cap.subtitle, maxTextW);
+      blocks.push({ kind: 'subtitle', lines, size: subSize, lineH: Math.round(subSize * 1.28), font: ctx.font, color: '#e2e8f0', gapAfter: Math.round(ref * 0.008) });
+    }
+    if (cap.credit && cap.credit.trim()) {
+      ctx.font = `400 ${creditSize}px ${fontFamily}`;
+      const lines = wrapCaptionLines(ctx, cap.credit, maxTextW);
+      blocks.push({ kind: 'credit', lines, size: creditSize, lineH: Math.round(creditSize * 1.3), font: ctx.font, color: 'rgba(226, 232, 240, 0.86)', gapAfter: 0 });
+    }
+    if (!blocks.length) return;
+
+    let totalH = 0;
+    blocks.forEach((b, idx) => {
+      totalH += b.lines.length * b.lineH;
+      if (idx < blocks.length - 1) totalH += b.gapAfter;
+    });
+
+    const slideY = (1 - alpha) * Math.round(ref * 0.012);
+    const blockBottom = h - marginBottom + slideY;
+    const blockTop = blockBottom - totalH;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Dezenter Verlauf am unteren Bildrand für kontraststarke Lesbarkeit auf hellen & dunklen Motiven
+    const scrimPadTop = Math.round(ref * 0.085);
+    const scrimTop = Math.max(0, blockTop - scrimPadTop);
+    const grad = ctx.createLinearGradient(0, scrimTop, 0, h);
+    grad.addColorStop(0, 'rgba(10, 12, 16, 0.0)');
+    grad.addColorStop(0.45, 'rgba(10, 12, 16, 0.42)');
+    grad.addColorStop(1, 'rgba(10, 12, 16, 0.76)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, scrimTop, w, h - scrimTop);
+
+    // Feine goldene Akzent-Linie (links/rechts vertikal, zentriert horizontal)
+    ctx.fillStyle = '#d9a043';
+    if (pos === 'bottom_left') {
+      ctx.fillRect(marginX, blockTop + Math.round(ref * 0.004), barW, Math.max(10, totalH - Math.round(ref * 0.006)));
+    } else if (pos === 'bottom_right') {
+      ctx.fillRect(w - marginX - barW, blockTop + Math.round(ref * 0.004), barW, Math.max(10, totalH - Math.round(ref * 0.006)));
+    } else {
+      const ruleW = Math.min(Math.round(ref * 0.14), Math.round(maxTextW * 0.4));
+      const ruleH = Math.max(2, Math.round(ref * 0.003));
+      ctx.fillRect(Math.round((w - ruleW) / 2), blockTop - Math.round(ref * 0.014), ruleW, ruleH);
+    }
+
+    ctx.textBaseline = 'top';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
+    ctx.shadowBlur = Math.max(3, Math.round(ref * 0.008));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(1, Math.round(ref * 0.002));
+
+    let textX;
+    if (pos === 'bottom_center') {
+      ctx.textAlign = 'center';
+      textX = Math.round(w / 2);
+    } else if (pos === 'bottom_right') {
+      ctx.textAlign = 'right';
+      textX = w - marginX - barW - barGap;
+    } else {
+      ctx.textAlign = 'left';
+      textX = marginX + barW + barGap;
+    }
+
+    let curY = blockTop;
+    blocks.forEach((b, idx) => {
+      ctx.font = b.font;
+      ctx.fillStyle = b.color;
+      for (const line of b.lines) {
+        ctx.fillText(line, textX, curY);
+        curY += b.lineH;
+      }
+      if (idx < blocks.length - 1) curY += b.gapAfter;
+    });
+
+    ctx.restore();
+  }
+
+  function renderCaptionPreview(progress) {
+    const capCanvas = el('caption-overlay');
+    if (!capCanvas) return;
+    if (isExporting || selectMode || !hasCaptionText(state.caption) || safeFrameRect.width < 4 || safeFrameRect.height < 4) {
+      if (!capCanvas.classList.contains('hidden')) {
+        capCanvas.classList.add('hidden');
+        lastCaptionPreviewKey = '';
+      }
+      return;
+    }
+    capCanvas.classList.remove('hidden');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.max(2, Math.round(safeFrameRect.width * dpr));
+    const ph = Math.max(2, Math.round(safeFrameRect.height * dpr));
+    if (capCanvas.width !== pw || capCanvas.height !== ph) {
+      capCanvas.width = pw;
+      capCanvas.height = ph;
+      lastCaptionPreviewKey = '';
+    }
+    const alpha = computeCaptionAlpha(progress, state.caption.start_t, state.caption.end_t);
+    const key = `${captionVersion}:${pw}x${ph}:${alpha.toFixed(3)}`;
+    if (key === lastCaptionPreviewKey) return;
+    lastCaptionPreviewKey = key;
+    const ctx = capCanvas.getContext('2d');
+    ctx.clearRect(0, 0, pw, ph);
+    if (alpha > 0.002) {
+      drawCaptionOverlay(ctx, pw, ph, state.caption, progress);
+    }
+  }
 
   let baseTex = null;
   let depthTex = null;
   let maskTex = null;
   let bgCleanTex = null;
+  let compareTex = null;
   let paperCleanTex = null;
   let inkMaskTex = null;
   let revealMapTex = null;
@@ -673,6 +1045,7 @@ async function boot() {
       uGrainAmount: { value: state.effects.grainAmount },
       uGrainSize: { value: 1.5 },
       uVignetteAmount: { value: state.effects.vignetteAmount },
+      uLookPreset: { value: 0.0 },
       uTime: { value: 0.0 },
       uPaperClean: { value: null },
       uInkMask: { value: null },
@@ -680,6 +1053,12 @@ async function boot() {
       uRevealEnabled: { value: 0.0 },
       uRevealProgress: { value: 0.0 },
       uRevealSoftness: { value: state.handwriting.softness },
+      uCompareMap: { value: null },
+      uCompareEnabled: { value: 0.0 },
+      uCompareMode: { value: 0.0 },
+      uCompareProgress: { value: 0.0 },
+      uCompareSoftness: { value: state.compare.softness },
+      uCompareDivider: { value: 1.0 },
     },
   });
 
@@ -695,7 +1074,14 @@ async function boot() {
       uGrainAmount: { value: state.effects.grainAmount },
       uGrainSize: { value: 1.5 },
       uVignetteAmount: { value: state.effects.vignetteAmount },
+      uLookPreset: { value: 0.0 },
       uTime: { value: 0.0 },
+      uCompareMap: { value: null },
+      uCompareEnabled: { value: 0.0 },
+      uCompareMode: { value: 0.0 },
+      uCompareProgress: { value: 0.0 },
+      uCompareSoftness: { value: state.compare.softness },
+      uCompareDivider: { value: 1.0 },
     },
   });
 
@@ -725,9 +1111,154 @@ async function boot() {
       uGrainAmount: { value: state.effects.grainAmount },
       uGrainSize: { value: 1.5 },
       uVignetteAmount: { value: state.effects.vignetteAmount },
+      uLookPreset: { value: 0.0 },
       uTime: { value: 0.0 },
+      uCompareMap: { value: null },
+      uCompareEnabled: { value: 0.0 },
+      uCompareMode: { value: 0.0 },
+      uCompareProgress: { value: 0.0 },
+      uCompareSoftness: { value: state.compare.softness },
+      uCompareDivider: { value: 1.0 },
     },
   });
+
+  // --- Deterministische 3D-Atmosphäre: tiefenabhängige Staubpartikel & Lichtschein (Phase 11.3) ---
+  function createAtmosphereGroup() {
+    const group = new THREE.Group();
+    group.visible = false;
+    group.renderOrder = 20;
+
+    // Deterministischer PRNG (Mulberry32, fester Seed -> reproduzierbare Exporte)
+    let seed = 18480318;
+    const rand = () => {
+      seed = (seed + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const count = 92;
+    const positions = new Float32Array(count * 3);
+    const params = new Float32Array(count * 4); // [phase, size, speed, depthFactor]
+    for (let i = 0; i < count; i++) {
+      const bx = (rand() - 0.5) * 2.5;
+      const by = (rand() - 0.5) * 1.7;
+      // Tiefenverteilung vor der Bildebene: 0.08 (Hintergrund) .. 0.88 (Vordergrund)
+      const depthFactor = rand();
+      const bz = 0.08 + depthFactor * 0.80;
+      positions[i * 3] = bx;
+      positions[i * 3 + 1] = by;
+      positions[i * 3 + 2] = bz;
+      params[i * 4] = rand() * Math.PI * 2.0;
+      // Vordergrund größer & weicher, Hintergrund feiner
+      params[i * 4 + 1] = 2.6 + rand() * 3.2 + depthFactor * 7.5;
+      // Vordergrund schneller, Hintergrund langsamer
+      params[i * 4 + 2] = (0.35 + rand() * 0.45) * (0.55 + depthFactor * 1.35);
+      params[i * 4 + 3] = depthFactor;
+    }
+
+    const pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    pGeo.setAttribute('aParams', new THREE.BufferAttribute(params, 4));
+
+    const dustMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0.0 },
+        uIntensity: { value: 0.45 },
+        uViewportH: { value: 720.0 },
+      },
+      vertexShader: `
+        attribute vec4 aParams;
+        uniform float uTime;
+        uniform float uViewportH;
+        varying float vAlpha;
+        varying float vSoftness;
+        void main() {
+          float phase = aParams.x;
+          float baseSize = aParams.y;
+          float speed = aParams.z;
+          float depthF = aParams.w;
+
+          vec3 p = position;
+          // Sanftes deterministisches Schweben & Aufsteigen mit weichem Wrap-Around
+          p.x += sin(uTime * 0.28 * speed + phase) * (0.045 + 0.055 * depthF);
+          p.y = mod(p.y + uTime * 0.022 * speed + 0.85, 1.70) - 0.85;
+          p.y += cos(uTime * 0.22 * speed + phase * 1.3) * 0.025;
+          p.z += sin(uTime * 0.18 * speed + phase * 0.7) * 0.03;
+
+          vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          float dist = max(-mvPosition.z, 0.35);
+          gl_PointSize = clamp(baseSize * (uViewportH / 720.0) / dist, 1.5, 42.0);
+
+          float twinkle = 0.62 + 0.38 * sin(uTime * (0.7 + 0.5 * speed) + phase * 2.1);
+          float edgeFade = smoothstep(0.85, 0.62, abs(p.y));
+          vAlpha = twinkle * edgeFade * mix(0.28, 0.42, depthF);
+          vSoftness = mix(1.4, 2.6, depthF);
+        }
+      `,
+      fragmentShader: `
+        uniform float uIntensity;
+        varying float vAlpha;
+        varying float vSoftness;
+        void main() {
+          float r = length(gl_PointCoord - vec2(0.5)) * 2.0;
+          if (r > 1.0) discard;
+          float shape = pow(1.0 - r, vSoftness);
+          float a = shape * vAlpha * uIntensity * 0.85;
+          gl_FragColor = vec4(1.0, 0.95, 0.84, a);
+        }
+      `,
+    });
+
+    const points = new THREE.Points(pGeo, dustMat);
+    points.frustumCulled = false;
+    group.add(points);
+
+    // Dezenter schräger Museums-Lichtschein
+    const glowMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0.0 },
+        uIntensity: { value: 0.45 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uIntensity;
+        varying vec2 vUv;
+        void main() {
+          // Sanfter diagonaler Lichtstrahl von oben links
+          float diag = (vUv.x * 0.72 + (1.0 - vUv.y) * 0.68);
+          float drift = 0.03 * sin(uTime * 0.32);
+          float beam1 = exp(-pow((diag - (0.34 + drift)) / 0.24, 2.0));
+          float beam2 = exp(-pow((diag - (0.62 - drift * 0.7)) / 0.30, 2.0)) * 0.55;
+          float topFade = smoothstep(0.05, 0.95, vUv.y);
+          float edgeMask = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x);
+          float a = (beam1 + beam2) * topFade * edgeMask * uIntensity * 0.075;
+          gl_FragColor = vec4(1.0, 0.93, 0.78, a);
+        }
+      `,
+    });
+    const glowMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 2.2), glowMat);
+    glowMesh.position.set(0, 0, 0.42);
+    group.add(glowMesh);
+
+    scene.add(group);
+    return { group, dustMat, glowMat };
+  }
+  const atmosphere = createAtmosphereGroup();
 
   function setMaskTexture(newTex) {
     if (maskTex && maskTex !== newTex) maskTex.dispose();
@@ -745,6 +1276,14 @@ async function boot() {
   function setBgCleanTexture(newTex) {
     if (bgCleanTex && bgCleanTex !== newTex) bgCleanTex.dispose();
     bgCleanTex = newTex || null;
+  }
+
+  function setCompareTexture(newTex) {
+    if (compareTex && compareTex !== newTex) compareTex.dispose();
+    compareTex = newTex || null;
+    mainMat.uniforms.uCompareMap.value = compareTex;
+    cutoutMat.uniforms.uCompareMap.value = compareTex;
+    fgMat.uniforms.uCompareMap.value = compareTex;
   }
 
   function computeRevealTrackFromImages(revealImg, inkImg) {
@@ -795,14 +1334,26 @@ async function boot() {
         raw[i] = { ...raw[i + 1] };
       }
     }
-    revealTrack = raw.map((pt, idx) => {
-      const prev = raw[Math.max(0, idx - 1)];
-      const next = raw[Math.min(bins - 1, idx + 1)];
-      return {
-        x: prev.x * 0.25 + pt.x * 0.5 + next.x * 0.25,
-        y: prev.y * 0.25 + pt.y * 0.5 + next.y * 0.25,
-      };
-    });
+    // Mehrfach-Glättung: Y folgt ruhig dem Zeilenfluss nach unten,
+    // X wird stark geglättet, damit Zeilenumbrüche kein Links/Rechts-Zittern erzeugen.
+    let xs = raw.map((pt) => pt.x);
+    let ys = raw.map((pt) => pt.y);
+    const smooth1D = (arr, passes) => {
+      let cur = arr;
+      for (let p = 0; p < passes; p++) {
+        const next = new Array(cur.length);
+        for (let i = 0; i < cur.length; i++) {
+          const prevV = cur[Math.max(0, i - 1)];
+          const nextV = cur[Math.min(cur.length - 1, i + 1)];
+          next[i] = prevV * 0.25 + cur[i] * 0.5 + nextV * 0.25;
+        }
+        cur = next;
+      }
+      return cur;
+    };
+    xs = smooth1D(xs, 18);
+    ys = smooth1D(ys, 6);
+    revealTrack = raw.map((_, idx) => ({ x: xs[idx], y: ys[idx] }));
   }
 
   function setHandwritingTextures(newPaperTex, newInkTex, newRevealTex) {
@@ -1019,8 +1570,10 @@ async function boot() {
     uniform float uGrainAmount;
     uniform float uGrainSize;
     uniform float uVignetteAmount;
+    uniform float uLookPreset;
     uniform float uTime;
     varying vec2 vUv;
+${LOOK_PRESET_GLSL}
 
     float hash21(vec2 p) {
       p = fract(p * vec2(123.34, 456.21));
@@ -1036,6 +1589,7 @@ async function boot() {
       float topShade = 1.0 - uCreaseTop * (1.0 - smoothstep(0.0, 0.22, 1.0 - vUv.y));
       float botShade = 1.0 - uCreaseBottom * (1.0 - smoothstep(0.0, 0.22, vUv.y));
       col *= topShade * botShade;
+      col = applyLookPreset(col, uLookPreset);
 
       float vigDist = length((uv - 0.5) * vec2(1.05, 1.0));
       col *= 1.0 - smoothstep(0.42, 0.96, vigDist) * uVignetteAmount;
@@ -1064,6 +1618,7 @@ async function boot() {
         uGrainAmount: { value: state.effects.grainAmount },
         uGrainSize: { value: 1.5 },
         uVignetteAmount: { value: state.effects.vignetteAmount },
+        uLookPreset: { value: 0.0 },
         uTime: { value: 0.0 },
       },
     });
@@ -1272,21 +1827,85 @@ async function boot() {
     }
   }
 
+  function normalizeSingleKf(kf, fallback) {
+    const src = kf && typeof kf === 'object' ? kf : fallback;
+    const p = Array.isArray(src.pos) && src.pos.length >= 3 ? src.pos : fallback.pos;
+    const t = Array.isArray(src.target) && src.target.length >= 3 ? src.target : fallback.target;
+    return {
+      pos: [Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 1.5],
+      target: [Number(t[0]) || 0, Number(t[1]) || 0, Number(t[2]) || 0],
+      fov: Number(src.fov) || fallback.fov || 34,
+    };
+  }
+
+  function normalizeKeyframes(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const defStart = { pos: [-0.06, 0.01, 1.54], target: [0.0, 0.0, 0.0], fov: 34 };
+    const defEnd = { pos: [0.06, -0.01, 1.40], target: [0.0, 0.0, 0.0], fov: 33 };
+    const start = normalizeSingleKf(src.start, defStart);
+    const end = normalizeSingleKf(src.end, defEnd);
+    const mid = src.mid && typeof src.mid === 'object' && Array.isArray(src.mid.pos)
+      ? normalizeSingleKf(src.mid, start)
+      : null;
+    const holdRaw = typeof src.midHold === 'number' && Number.isFinite(src.midHold) ? src.midHold : 0.15;
+    const midHold = Math.max(0, Math.min(0.45, holdRaw));
+    const easing = src.easing === 'linear' ? 'linear' : 'ease_in_out';
+    return { start, end, mid, midHold, easing };
+  }
+
+  function applyCamEase(u, easing) {
+    const c = Math.max(0, Math.min(1, u));
+    return easing === 'linear' ? c : easeInOutCubic(c);
+  }
+
+  function lerpKf(a, b, s) {
+    return {
+      pos: [
+        a.pos[0] + (b.pos[0] - a.pos[0]) * s,
+        a.pos[1] + (b.pos[1] - a.pos[1]) * s,
+        a.pos[2] + (b.pos[2] - a.pos[2]) * s,
+      ],
+      target: [
+        a.target[0] + (b.target[0] - a.target[0]) * s,
+        a.target[1] + (b.target[1] - a.target[1]) * s,
+        a.target[2] + (b.target[2] - a.target[2]) * s,
+      ],
+      fov: a.fov + (b.fov - a.fov) * s,
+    };
+  }
+
+  function evaluateCameraKeyframes(kf, progress) {
+    const ks = kf.start;
+    const ke = kf.end;
+    const easing = kf.easing === 'linear' ? 'linear' : 'ease_in_out';
+    if (!kf.mid) {
+      return lerpKf(ks, ke, applyCamEase(progress, easing));
+    }
+    const hold = Math.max(0, Math.min(0.45, Number(kf.midHold) || 0));
+    const t1 = (1 - hold) * 0.5;
+    const t2 = t1 + hold;
+    if (progress <= t1) {
+      const u = t1 > 1e-6 ? progress / t1 : 1;
+      return lerpKf(ks, kf.mid, applyCamEase(u, easing));
+    }
+    if (progress < t2) {
+      return {
+        pos: [kf.mid.pos[0], kf.mid.pos[1], kf.mid.pos[2]],
+        target: [kf.mid.target[0], kf.mid.target[1], kf.mid.target[2]],
+        fov: kf.mid.fov,
+      };
+    }
+    const u = (1 - t2) > 1e-6 ? (progress - t2) / (1 - t2) : 1;
+    return lerpKf(kf.mid, ke, applyCamEase(u, easing));
+  }
+
   function applyCustomPreset(preset) {
     if (!preset) return;
     if (preset.mode === 'document' || preset.mode === 'photo_parallax') {
       state.mode = preset.mode;
     }
     if (preset.keyframes && preset.keyframes.start && preset.keyframes.end) {
-      const copyKf = (kf) => ({
-        pos: [Number(kf.pos[0]) || 0, Number(kf.pos[1]) || 0, Number(kf.pos[2]) || 1.5],
-        target: [Number(kf.target[0]) || 0, Number(kf.target[1]) || 0, Number(kf.target[2]) || 0],
-        fov: Number(kf.fov) || 34,
-      });
-      state.keyframes = {
-        start: copyKf(preset.keyframes.start),
-        end: copyKf(preset.keyframes.end),
-      };
+      state.keyframes = normalizeKeyframes(preset.keyframes);
     }
     if (preset.cutout) {
       state.cutout.enabled = !!preset.cutout.enabled;
@@ -1638,8 +2257,13 @@ async function boot() {
   // Safe-Frame: Hilfslinie über der Bühne, die das Export-Seitenverhältnis markiert
   function updateSafeFrame() {
     const frame = el('safe-frame');
+    const capCanvas = el('caption-overlay');
     if (!frame) return;
-    if (isExporting) { frame.style.display = 'none'; return; }
+    if (isExporting) {
+      frame.style.display = 'none';
+      if (capCanvas) capCanvas.classList.add('hidden');
+      return;
+    }
     frame.style.display = '';
     const resSel = el('export-resolution');
     const parts = (resSel ? resSel.value : '1920x1080').split('x');
@@ -1651,10 +2275,22 @@ async function boot() {
     let w;
     let h;
     if (sw / sh > target) { h = sh; w = sh * target; } else { w = sw; h = sw / target; }
-    frame.style.width = Math.round(w) + 'px';
-    frame.style.height = Math.round(h) + 'px';
-    frame.style.left = Math.round((sw - w) / 2) + 'px';
-    frame.style.top = Math.round((sh - h) / 2) + 'px';
+    const rw = Math.round(w);
+    const rh = Math.round(h);
+    const rl = Math.round((sw - w) / 2);
+    const rt = Math.round((sh - h) / 2);
+    frame.style.width = rw + 'px';
+    frame.style.height = rh + 'px';
+    frame.style.left = rl + 'px';
+    frame.style.top = rt + 'px';
+    safeFrameRect = { left: rl, top: rt, width: rw, height: rh };
+    if (capCanvas) {
+      capCanvas.style.left = rl + 'px';
+      capCanvas.style.top = rt + 'px';
+      capCanvas.style.width = rw + 'px';
+      capCanvas.style.height = rh + 'px';
+      lastCaptionPreviewKey = '';
+    }
     const label = el('safe-frame-label');
     if (label) label.textContent = aw + '×' + ah;
   }
@@ -1686,7 +2322,20 @@ async function boot() {
     el('grain-amount').value = state.effects.grainAmount;
     el('vignette-amount').value = state.effects.vignetteAmount;
     el('handheld').checked = state.effects.handheld;
+    const lookVal = Object.prototype.hasOwnProperty.call(LOOK_PRESET_INDEX, state.effects.lookPreset)
+      ? state.effects.lookPreset
+      : 'original';
+    if (el('look-preset')) el('look-preset').value = lookVal;
+    const atmoOn = !!state.effects.atmosphereEnabled;
+    const atmoAmt = typeof state.effects.atmosphereAmount === 'number' && Number.isFinite(state.effects.atmosphereAmount)
+      ? state.effects.atmosphereAmount
+      : 0.45;
+    if (el('atmosphere-enabled')) el('atmosphere-enabled').checked = atmoOn;
+    if (el('atmosphere-controls')) el('atmosphere-controls').classList.toggle('hidden', !atmoOn);
+    if (el('atmosphere-amount')) el('atmosphere-amount').value = atmoAmt;
+    if (el('val-atmo')) el('val-atmo').textContent = `${Math.round(atmoAmt * 100)} %`;
     el('duration').value = state.duration;
+    if (el('transport-duration')) el('transport-duration').value = state.duration;
     el('loop').checked = state.loop;
 
     // Verständliche Prozentwerte statt roher Shader-Floats
@@ -1718,6 +2367,54 @@ async function boot() {
     if (foldFs) foldFs.classList.toggle('hidden', !isDoc);
     if (el('fold-enabled')) el('fold-enabled').checked = !!state.paperFold.enabled;
     if (el('fold-seal')) el('fold-seal').checked = !!state.paperFold.showSeal;
+    if (el('caption-enabled')) el('caption-enabled').checked = !!state.caption.enabled;
+    if (el('caption-fields')) el('caption-fields').classList.toggle('hidden', !state.caption.enabled);
+    if (el('caption-title')) el('caption-title').value = state.caption.title || '';
+    if (el('caption-subtitle')) el('caption-subtitle').value = state.caption.subtitle || '';
+    if (el('caption-credit')) el('caption-credit').value = state.caption.credit || '';
+    if (el('caption-position')) el('caption-position').value = state.caption.position || 'bottom_left';
+    const dur = Math.max(1, state.duration || 6);
+    if (el('caption-start-t')) el('caption-start-t').value = (Math.round(state.caption.start_t * dur * 10) / 10).toFixed(1);
+    if (el('caption-end-t')) el('caption-end-t').value = (Math.round(state.caption.end_t * dur * 10) / 10).toFixed(1);
+    // Vorher / Nachher (Damals & Heute, Phase 11.4)
+    const hasCompare = !!compareTex;
+    if (el('btn-compare-delete')) el('btn-compare-delete').classList.toggle('hidden', !hasCompare);
+    if (el('compare-controls')) el('compare-controls').classList.toggle('hidden', !hasCompare);
+    if (el('compare-status')) {
+      el('compare-status').textContent = hasCompare
+        ? (state.assets.compare ? `Vergleichsbild geladen (${state.assets.compare}).` : 'Lokales Vergleichsbild geladen.')
+        : 'Zweites deckungsgleiches Bild (z. B. Heute / nach Restaurierung) für Vorher/Nachher-Wipe laden.';
+    }
+    if (el('compare-enabled')) el('compare-enabled').checked = !!state.compare.enabled;
+    if (el('compare-mode')) el('compare-mode').value = state.compare.mode || 'wipe_h';
+    if (el('compare-wipe-opts')) el('compare-wipe-opts').classList.toggle('hidden', state.compare.mode === 'fade');
+    if (el('compare-softness')) el('compare-softness').value = state.compare.softness;
+    if (el('val-compare-soft')) el('val-compare-soft').textContent = `${Math.round((state.compare.softness / 0.20) * 100)} %`;
+    if (el('compare-divider')) el('compare-divider').checked = state.compare.divider !== false;
+    if (el('compare-reverse')) el('compare-reverse').checked = !!state.compare.reverse;
+    if (el('compare-start-t')) el('compare-start-t').value = (Math.round(state.compare.start_t * dur * 10) / 10).toFixed(1);
+    if (el('compare-end-t')) el('compare-end-t').value = (Math.round(state.compare.end_t * dur * 10) / 10).toFixed(1);
+    // Dokument-Module: Aktiv-Badges aktualisieren
+    if (el('badge-doc')) el('badge-doc').classList.toggle('hidden', !(state.cutout.enabled || state.effects.highlightEnabled));
+    if (el('badge-hw')) el('badge-hw').classList.toggle('hidden', !state.handwriting.enabled);
+    if (el('badge-ann')) {
+      const annCount = Array.isArray(state.annotations) ? state.annotations.length : 0;
+      el('badge-ann').textContent = annCount > 0 ? `${annCount} aktiv` : 'Aktiv';
+      el('badge-ann').classList.toggle('hidden', annCount === 0);
+    }
+    if (el('badge-fold')) el('badge-fold').classList.toggle('hidden', !state.paperFold.enabled);
+    const hasMid = !!(state.keyframes && state.keyframes.mid);
+    if (el('cam-easing')) el('cam-easing').value = (state.keyframes && state.keyframes.easing === 'linear') ? 'linear' : 'ease_in_out';
+    if (el('cam-mid-empty')) el('cam-mid-empty').classList.toggle('hidden', hasMid);
+    if (el('cam-mid-controls')) el('cam-mid-controls').classList.toggle('hidden', !hasMid);
+    if (el('cam-mid-summary')) {
+      el('cam-mid-summary').textContent = hasMid
+        ? 'Zwischenstopp aktiv (3-Punkt-Fahrt)'
+        : 'Zwischenstopp hinzufügen (3-Punkt-Fahrt)';
+    }
+    const holdPct = Math.round(((state.keyframes && typeof state.keyframes.midHold === 'number') ? state.keyframes.midHold : 0.15) * 100);
+    if (el('cam-mid-hold')) el('cam-mid-hold').value = holdPct;
+    if (el('val-mid-hold')) el('val-mid-hold').textContent = `${holdPct} %`;
     if (!isDoc && annDrawMode) setAnnDrawMode(false);
     renderAnnotationsListUi();
     if (el('hw-enabled')) el('hw-enabled').checked = !!state.handwriting.enabled;
@@ -1725,6 +2422,12 @@ async function boot() {
     if (el('val-hw-sens')) el('val-hw-sens').textContent = `${Math.round(state.handwriting.sensitivity * 100)} %`;
     if (el('hw-softness')) el('hw-softness').value = state.handwriting.softness;
     if (el('val-hw-soft')) el('val-hw-soft').textContent = `${Math.round((state.handwriting.softness / 0.08) * 100)} %`;
+    const hwHoldSec = typeof state.handwriting.endHoldSec === 'number' && Number.isFinite(state.handwriting.endHoldSec)
+      ? Math.max(0, Math.min(8, state.handwriting.endHoldSec))
+      : 1.5;
+    if (el('hw-end-hold')) el('hw-end-hold').value = hwHoldSec;
+    if (el('val-hw-hold')) el('val-hw-hold').textContent = `${formatDe(hwHoldSec, 1)} s`;
+    if (el('hw-zoom-out-end')) el('hw-zoom-out-end').checked = state.handwriting.zoomOutEnd !== false;
     if (el('hw-follow-cam')) el('hw-follow-cam').checked = !!state.handwriting.followCam;
     if (el('hw-angle')) el('hw-angle').value = state.handwriting.angle;
     if (el('val-hw-angle')) el('val-hw-angle').textContent = `${Math.round(state.handwriting.angle)}°`;
@@ -1820,10 +2523,7 @@ async function boot() {
         mode: state.mode,
         duration: state.duration,
         loopMode: (loopSel && loopSel.value) || 'none',
-        keyframes: {
-          start: { pos: [...state.keyframes.start.pos], target: [...state.keyframes.start.target], fov: state.keyframes.start.fov },
-          end: { pos: [...state.keyframes.end.pos], target: [...state.keyframes.end.target], fov: state.keyframes.end.fov },
-        },
+        keyframes: normalizeKeyframes(state.keyframes),
         cutout: {
           enabled: !!state.cutout.enabled,
           lift: state.cutout.lift,
@@ -1869,15 +2569,17 @@ async function boot() {
   function clearServerLayerAssets() {
     setMaskTexture(null);
     setBgCleanTexture(null);
+    setCompareTexture(null);
     setHandwritingTextures(null, null, null);
     state.handwriting.enabled = false;
+    state.compare.enabled = false;
     state.annotations = [];
     annotationsVersion++;
     if (annDrawMode) setAnnDrawMode(false);
     state.assets = {
       original: null, work: null, stage: null, depth: null,
       mask: null, mask_candidates: [], mask_selected: null, bg_clean: null,
-      ink_mask: null, paper_clean: null, reveal_map: null,
+      ink_mask: null, paper_clean: null, reveal_map: null, compare: null,
     };
     lastInpaintedMask = null;
     bgDirty = false;
@@ -1898,6 +2600,7 @@ async function boot() {
       projectDirty = true;
       updateDirtyUi();
       syncUiFromState();
+      syncDocModulesOpenState();
       rebuildCutoutMeshes();
     });
   }
@@ -1955,11 +2658,53 @@ async function boot() {
     projectDirty = true;
     updateDirtyUi();
   });
-
-  el('duration').addEventListener('change', () => {
-    state.duration = Math.max(1.0, parseFloat(el('duration').value) || 6.0);
+  el('look-preset')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    state.effects.lookPreset = Object.prototype.hasOwnProperty.call(LOOK_PRESET_INDEX, val) ? val : 'original';
     projectDirty = true;
     updateDirtyUi();
+  });
+  el('atmosphere-enabled')?.addEventListener('change', (e) => {
+    state.effects.atmosphereEnabled = !!e.target.checked;
+    if (el('atmosphere-controls')) el('atmosphere-controls').classList.toggle('hidden', !state.effects.atmosphereEnabled);
+    projectDirty = true;
+    updateDirtyUi();
+  });
+  el('atmosphere-amount')?.addEventListener('input', (e) => {
+    const v = Math.max(0.1, Math.min(1.0, parseFloat(e.target.value) || 0.45));
+    state.effects.atmosphereAmount = v;
+    if (el('val-atmo')) el('val-atmo').textContent = `${Math.round(v * 100)} %`;
+    projectDirty = true;
+    updateDirtyUi();
+  });
+
+  function syncDocModulesOpenState() {
+    if (state.mode !== 'document') return;
+    const pDoc = el('panel-doc');
+    const pHw = el('panel-handwriting');
+    const pAnn = el('panel-annotations');
+    const pFold = el('panel-paperfold');
+    if (pDoc) pDoc.open = !!(state.cutout.enabled && !state.handwriting.enabled && !state.paperFold.enabled);
+    if (pHw) pHw.open = !!state.handwriting.enabled;
+    if (pFold) pFold.open = !!state.paperFold.enabled;
+    if (pAnn) pAnn.open = !!(Array.isArray(state.annotations) && state.annotations.length > 0);
+  }
+
+  el('duration').addEventListener('change', () => {
+    state.duration = Math.max(1.0, Math.min(30.0, parseFloat(el('duration').value) || 6.0));
+    el('duration').value = state.duration;
+    if (el('transport-duration')) el('transport-duration').value = state.duration;
+    if (el('caption-start-t')) el('caption-start-t').value = (Math.round(state.caption.start_t * state.duration * 10) / 10).toFixed(1);
+    if (el('caption-end-t')) el('caption-end-t').value = (Math.round(state.caption.end_t * state.duration * 10) / 10).toFixed(1);
+    if (el('compare-start-t')) el('compare-start-t').value = (Math.round(state.compare.start_t * state.duration * 10) / 10).toFixed(1);
+    if (el('compare-end-t')) el('compare-end-t').value = (Math.round(state.compare.end_t * state.duration * 10) / 10).toFixed(1);
+    projectDirty = true;
+    updateDirtyUi();
+  });
+  el('transport-duration')?.addEventListener('change', () => {
+    const v = Math.max(1.0, Math.min(30.0, parseFloat(el('transport-duration').value) || 6.0));
+    el('duration').value = v;
+    el('duration').dispatchEvent(new Event('change'));
   });
   el('loop').addEventListener('change', () => {
     state.loop = el('loop').checked;
@@ -2027,6 +2772,52 @@ async function boot() {
     setLiveCamFromKeyframe(state.keyframes.end);
     setCamStatus('Vorschau: Ende');
   });
+  el('cam-easing')?.addEventListener('change', (e) => {
+    state.keyframes.easing = e.target.value === 'linear' ? 'linear' : 'ease_in_out';
+    projectDirty = true;
+    updateDirtyUi();
+  });
+  const captureCurrentAsMid = (triggerBtn, toastMsg) => {
+    state.playing = false;
+    playBtn.textContent = 'Play';
+    state.keyframes.mid = {
+      pos: [Number(liveCam.pos.x.toFixed(3)), Number(liveCam.pos.y.toFixed(3)), Number(liveCam.pos.z.toFixed(3))],
+      target: [Number(liveCam.target.x.toFixed(3)), Number(liveCam.target.y.toFixed(3)), Number(liveCam.target.z.toFixed(3))],
+      fov: liveCam.fov,
+    };
+    if (typeof state.keyframes.midHold !== 'number') state.keyframes.midHold = 0.15;
+    projectDirty = true;
+    updateDirtyUi();
+    syncUiFromState();
+    if (triggerBtn) flashButtonSuccess(triggerBtn, '✓ Übernommen', 1500);
+    showToast(toastMsg, 'ok', 1600);
+  };
+  el('btn-add-mid')?.addEventListener('click', () => {
+    captureCurrentAsMid(el('btn-set-mid'), 'Zwischenstopp aus aktueller Ansicht gesetzt.');
+  });
+  el('btn-set-mid')?.addEventListener('click', () => {
+    captureCurrentAsMid(el('btn-set-mid'), 'Zwischenstopp aktualisiert.');
+  });
+  el('btn-remove-mid')?.addEventListener('click', () => {
+    state.keyframes.mid = null;
+    liveCam.manualOverride = false;
+    projectDirty = true;
+    updateDirtyUi();
+    syncUiFromState();
+    showToast('Zwischenstopp entfernt (2-Punkt-Fahrt).', 'ok', 1600);
+  });
+  el('btn-view-mid')?.addEventListener('click', () => {
+    if (!state.keyframes.mid) return;
+    setLiveCamFromKeyframe(state.keyframes.mid);
+    setCamStatus('Vorschau: Zwischenstopp');
+  });
+  el('cam-mid-hold')?.addEventListener('input', (e) => {
+    const pct = Math.max(0, Math.min(40, parseInt(e.target.value, 10) || 0));
+    state.keyframes.midHold = pct / 100;
+    if (el('val-mid-hold')) el('val-mid-hold').textContent = `${pct} %`;
+    projectDirty = true;
+    updateDirtyUi();
+  });
   el('btn-reset-view').addEventListener('click', () => {
     liveCam.manualOverride = false;
     camStatusFromProgress();
@@ -2085,6 +2876,7 @@ async function boot() {
         ink_mask: state.assets.ink_mask || null,
         paper_clean: state.assets.paper_clean || null,
         reveal_map: state.assets.reveal_map || null,
+        compare: state.assets.compare || null,
       },
       cutout: state.cutout,
       effects: state.effects,
@@ -2092,6 +2884,8 @@ async function boot() {
       handwriting: state.handwriting,
       annotations: state.annotations,
       paperFold: state.paperFold,
+      caption: state.caption,
+      compare: state.compare,
     };
     if (state.vector_mask) projectJson.vector_mask = state.vector_mask;
     const blob = new Blob([JSON.stringify(projectJson, null, 2)], { type: 'application/json' });
@@ -2114,8 +2908,11 @@ async function boot() {
       updateDragPlane();
       const pt = clientToImageCoords(e.clientX, e.clientY);
       if (!pt) return;
-      const startT = Math.max(0, Math.min(0.95, parseFloat(el('ann-start-t')?.value) || 0.15));
-      const endT = Math.max(startT + 0.05, Math.min(1.0, parseFloat(el('ann-end-t')?.value) || 0.55));
+      const dur = Math.max(1.0, state.duration || 6.0);
+      const startSec = Math.max(0, parseFloat(el('ann-start-t')?.value) || 0.9);
+      const endSec = Math.max(startSec + 0.2, parseFloat(el('ann-end-t')?.value) || Math.min(dur, startSec + 2.4));
+      const startT = Math.max(0, Math.min(0.95, startSec / dur));
+      const endT = Math.max(startT + 0.05, Math.min(1.0, endSec / dur));
       annDraft = {
         id: 'ann_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
         kind: el('ann-kind')?.value || 'underline',
@@ -2411,6 +3208,8 @@ async function boot() {
   const selectOverlayEl = el('select-overlay');
   const selectOverlayCtx = selectOverlayEl ? selectOverlayEl.getContext('2d') : null;
   const selToolBtns = Array.from(document.querySelectorAll('#segment-fieldset [data-tool]'));
+  const depthToolBtns = Array.from(document.querySelectorAll('#depth-fieldset [data-tool]'));
+  const isDepthPaintTool = (tool) => tool === 'depth_near' || tool === 'depth_far';
   const maskCandidatesEl = el('mask-candidates');
   let backendOnline = false;
   let aiJobRunning = false;
@@ -2442,8 +3241,13 @@ async function boot() {
     panStart: null,
     spaceDown: false,
     brushRadius: 24,
-    brushStroke: null,          // { mode: 'add'|'erase', radius, points: [[x, y], ...] }
+    brushStroke: null,          // { mode: 'add'|'erase'|'near'|'far', radius, strength?, points: [[x, y], ...] }
     brushHoverPx: null,         // [cx, cy] in Overlay-CSS-Pixeln für Pinsel-Vorschaukreis
+    depthBrushRadius: 48,
+    depthBrushStrength: 0.18,
+    depthOverlayOpacity: 0.55,
+    depthCanUndo: false,
+    depthHasOrig: false,
   };
 
   // Vektorpfad-Controller (Multi-Pfad, siehe web/vector-paths.js). Der gesamte
@@ -2464,21 +3268,42 @@ async function boot() {
     const canInteract = backendOnline && !!activeProjectId && !aiJobRunning && !isExporting;
     const hasPrompt = selState.points.length > 0 || !!selState.box;
     const hasMask = !!(state.assets && state.assets.mask) || !!maskTex;
+    const hasDepth = !!(state.assets && state.assets.depth) || !!depthTex;
+    const depthPaintMode = selectMode && isDepthPaintTool(selState.tool);
 
     const depthBtn = el('btn-run-depth');
     if (depthBtn) depthBtn.disabled = !backendOnline || aiJobRunning || isExporting;
+    const depthPaintBtn = el('btn-depth-paint');
+    if (depthPaintBtn) {
+      depthPaintBtn.disabled = !(canInteract && hasDepth);
+      depthPaintBtn.textContent = depthPaintMode ? 'Tiefen-Pinsel schließen' : 'Tiefenkarte korrigieren (Pinsel)';
+      depthPaintBtn.classList.toggle('is-active', depthPaintMode);
+    }
+    const depthPaintControls = el('depth-paint-controls');
+    if (depthPaintControls) depthPaintControls.hidden = !depthPaintMode;
+    for (const btn of depthToolBtns) {
+      btn.disabled = !(canInteract && hasDepth);
+      btn.classList.toggle('is-active', btn.dataset.tool === selState.tool);
+    }
+    const depthUndoBtn = el('btn-depth-undo');
+    if (depthUndoBtn) depthUndoBtn.disabled = !(canInteract && hasDepth && selState.depthCanUndo);
+    const depthResetBtn = el('btn-depth-reset');
+    if (depthResetBtn) depthResetBtn.disabled = !(canInteract && hasDepth && selState.depthHasOrig);
     const upscaleBtn = el('btn-upscale-stage');
     if (upscaleBtn) upscaleBtn.disabled = !canInteract;
     const autoSegBtn = el('btn-auto-segment');
     if (autoSegBtn) autoSegBtn.disabled = !canInteract;
     const doneInpBtn = el('btn-select-done-inpaint');
-    if (doneInpBtn) doneInpBtn.disabled = !(canInteract && hasMask);
+    if (doneInpBtn) {
+      doneInpBtn.disabled = !(canInteract && hasMask);
+      doneInpBtn.classList.toggle('hidden', depthPaintMode);
+    }
 
     const toggleBtn = el('btn-toggle-select');
     if (toggleBtn) {
       toggleBtn.disabled = !canInteract;
-      toggleBtn.textContent = selectMode ? 'Auswahl-Modus schließen' : '1. Auswahl-Modus öffnen';
-      toggleBtn.classList.toggle('is-active', selectMode);
+      toggleBtn.textContent = (selectMode && !depthPaintMode) ? 'Auswahl-Modus schließen' : '1. Auswahl-Modus öffnen';
+      toggleBtn.classList.toggle('is-active', selectMode && !depthPaintMode);
     }
     for (const btn of selToolBtns) {
       btn.disabled = !canInteract;
@@ -2543,7 +3368,9 @@ async function boot() {
     vectorPaths.renderControls();
     const floatUndoBtn = el('btn-sel-undo');
     if (floatUndoBtn) {
-      if (selState.tool === 'vector') {
+      if (isDepthPaintTool(selState.tool)) {
+        floatUndoBtn.disabled = !(hasInteract && selState.depthCanUndo);
+      } else if (selState.tool === 'vector') {
         const vecUndo = el('btn-vector-undo');
         floatUndoBtn.disabled = !hasInteract || !vecUndo || vecUndo.disabled;
       } else {
@@ -2884,6 +3711,17 @@ async function boot() {
     selState.drawRect = { dx, dy, dw, dh, iw, ih };
 
     ctx.drawImage(img, dx, dy, dw, dh);
+    const depthPaintMode = isDepthPaintTool(selState.tool);
+
+    if (depthPaintMode) {
+      // Halbtransparente Tiefenkarten-Vorschau über dem Arbeitsbild (hell = nah, dunkel = fern)
+      if (depthTex && depthTex.image && (selState.depthOverlayOpacity || 0) > 0.005) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, selState.depthOverlayOpacity));
+        ctx.drawImage(depthTex.image, dx, dy, dw, dh);
+        ctx.restore();
+      }
+    } else {
     // Kontrastreiche Vorschau des Füllpuffers (dilate/feather), relativ zur aktuell
     // (ggf. live morph-verschobenen) Maskenkante. Liegt UNTER der Masken-Tönung,
     // damit diese obenauf bleibt. Robuster Fallback: fehlt das <details>-Element
@@ -2958,13 +3796,20 @@ async function boot() {
     if (selState.tool === 'vector') {
       vectorPaths.drawOverlay(ctx, selState.drawRect);
     }
+    }
 
-    // Live-Vorschau für Pinsel-/Radiergummi-Strich + Pinselkreis am Cursor
+    // Live-Vorschau für Pinsel-/Radiergummi- oder Tiefen-Pinsel-Strich + Pinselkreis am Cursor
     if (selState.brushStroke && selState.brushStroke.points.length > 0) {
       const st = selState.brushStroke;
       const strokeW = Math.max(2, st.radius * 2 * (dw / iw));
       ctx.save();
-      ctx.strokeStyle = st.mode === 'add' ? 'rgba(34, 197, 94, 0.72)' : 'rgba(239, 68, 68, 0.72)';
+      if (st.mode === 'near') {
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.52)';
+      } else if (st.mode === 'far') {
+        ctx.strokeStyle = 'rgba(59, 130, 246, 0.52)';
+      } else {
+        ctx.strokeStyle = st.mode === 'add' ? 'rgba(34, 197, 94, 0.72)' : 'rgba(239, 68, 68, 0.72)';
+      }
       ctx.fillStyle = ctx.strokeStyle;
       ctx.lineWidth = strokeW;
       ctx.lineCap = 'round';
@@ -2996,6 +3841,22 @@ async function boot() {
       ctx.lineWidth = 1.8;
       ctx.stroke();
       ctx.restore();
+    } else if (depthPaintMode && selState.brushHoverPx) {
+      const rCss = Math.max(3, (selState.depthBrushRadius || 48) * (dw / iw));
+      const color = selState.tool === 'depth_near' ? '#fbbf24' : '#60a5fa';
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(selState.brushHoverPx[0], selState.brushHoverPx[1], rCss, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(selState.brushHoverPx[0], selState.brushHoverPx[1], Math.max(2, rCss * 0.55), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
 
     ctx.save();
@@ -3003,12 +3864,16 @@ async function boot() {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const boxTxt = selState.box ? ' · Box' : '';
-    const mainTxt = selState.tool === 'vector'
-      ? vectorPaths.getHintText()
-      : `Rahmen locker bis zur Boden-/Wasserkante ziehen · ${selState.points.length} Pkt.${boxTxt}`;
-    const hintTxt = selState.tool === 'vector'
-      ? '' // getHintText() enthält den Rechtsklick-Hinweis bereits
-      : ' · Korrektur: +/− oder Rechtsklick';
+    const mainTxt = depthPaintMode
+      ? `Tiefen-Pinsel: ${selState.tool === 'depth_near' ? '▲ Näher (heller)' : '▼ Weiter (dunkler)'} · Ziehen zum Malen`
+      : (selState.tool === 'vector'
+        ? vectorPaths.getHintText()
+        : `Rahmen locker bis zur Boden-/Wasserkante ziehen · ${selState.points.length} Pkt.${boxTxt}`);
+    const hintTxt = depthPaintMode
+      ? ' · Mausrad: Zoom · Schließen für 3D-Vorschau'
+      : (selState.tool === 'vector'
+        ? '' // getHintText() enthält den Rechtsklick-Hinweis bereits
+        : ' · Korrektur: +/− oder Rechtsklick');
     // Hinweis nur anhängen, wenn genug Breite im Overlay ist
     let headTxt = mainTxt;
     if (ctx.measureText(mainTxt + hintTxt).width + 20 <= cw) headTxt = mainTxt + hintTxt;
@@ -3179,6 +4044,9 @@ async function boot() {
     selState.panStart = null;
     selState.brushStroke = null;
     selState.brushHoverPx = null;
+    selState.depthCanUndo = false;
+    selState.depthHasOrig = false;
+    if (isDepthPaintTool(selState.tool)) selState.tool = 'box';
     vectorPaths.reset();
     renderMaskCandidates();
     updateSegmentControls();
@@ -3475,6 +4343,67 @@ async function boot() {
     }
   }
 
+  async function commitDepthStroke(stroke) {
+    if (!activeProjectId || aiJobRunning || !stroke || !stroke.points.length) return;
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    try {
+      const res = await apiJson(`/api/projects/${encodeURIComponent(pid)}/depth/paint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ strokes: [stroke] }),
+      });
+      if (activeProjectId !== pid) return;
+      const depthAsset = (res && res.depth) || 'depth_16bit.png';
+      const newDepthTex = await loadServerTexture(serverFileUrl(pid, depthAsset));
+      if (activeProjectId !== pid) { newDepthTex.dispose(); return; }
+      setTextures(null, newDepthTex, 1, 1);
+      state.assets.depth = depthAsset;
+      selState.depthCanUndo = !!(res && res.can_undo);
+      selState.depthHasOrig = !!(res && res.has_orig);
+      drawSelectOverlay();
+    } catch (err) {
+      setActionStatus('Tiefen-Pinsel fehlgeschlagen: ' + err.message, 'error');
+      showToast('Tiefen-Pinsel fehlgeschlagen: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
+  async function undoDepthPaint(reset = false) {
+    if (!activeProjectId || aiJobRunning) return;
+    const pid = activeProjectId;
+    aiJobRunning = true;
+    updateSegmentControls();
+    try {
+      const res = await apiJson(`/api/projects/${encodeURIComponent(pid)}/depth/undo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reset: !!reset }),
+      });
+      if (activeProjectId !== pid) return;
+      const depthAsset = (res && res.depth) || 'depth_16bit.png';
+      const newDepthTex = await loadServerTexture(serverFileUrl(pid, depthAsset));
+      if (activeProjectId !== pid) { newDepthTex.dispose(); return; }
+      setTextures(null, newDepthTex, 1, 1);
+      state.assets.depth = depthAsset;
+      selState.depthCanUndo = !!(res && res.can_undo);
+      selState.depthHasOrig = !!(res && res.has_orig);
+      drawSelectOverlay();
+      const msg = reset ? 'Original-Tiefenkarte wiederhergestellt.' : 'Letzter Tiefen-Strich rückgängig gemacht.';
+      setActionStatus(msg, 'ok');
+      showToast(msg, 'ok', 2000);
+    } catch (err) {
+      setActionStatus('Tiefen-Rückgängig fehlgeschlagen: ' + err.message, 'error');
+      showToast('Tiefen-Rückgängig fehlgeschlagen: ' + err.message, 'error');
+    } finally {
+      aiJobRunning = false;
+      updateSegmentControls();
+    }
+  }
+
   async function invertMaskOnServer() {
     if (!activeProjectId || aiJobRunning) return;
     const pid = activeProjectId;
@@ -3634,10 +4563,15 @@ async function boot() {
 
   function updateProjectActionButtons() {
     const canManage = backendOnline && !!activeProjectId && !aiJobRunning && !isExporting;
+    const canImport = backendOnline && !aiJobRunning && !isExporting;
     const renBtn = el('btn-rename-project');
     const delBtn = el('btn-delete-project');
+    const expZipBtn = el('btn-bundle-export');
+    const impZipBtn = el('btn-bundle-import');
     if (renBtn) renBtn.disabled = !canManage;
     if (delBtn) delBtn.disabled = !canManage;
+    if (expZipBtn) expZipBtn.disabled = !canManage;
+    if (impZipBtn) impZipBtn.disabled = !canImport;
     if (!canManage) {
       const renRow = el('rename-project-row');
       const delRow = el('delete-project-row');
@@ -3731,7 +4665,7 @@ async function boot() {
       state.effects.layerSplitEnabled = state.effects.layerSplitEnabled ?? true;
       state.effects.fgLift = state.effects.fgLift ?? 0.02;
       state.effects.bgFillDepth = state.effects.bgFillDepth ?? 0.12;
-      if (project.keyframes) state.keyframes = project.keyframes;
+      state.keyframes = normalizeKeyframes(project.keyframes);
       const assets = project.assets || {};
       state.assets = {
         original: assets.original || null,
@@ -3745,11 +4679,20 @@ async function boot() {
         ink_mask: assets.ink_mask || null,
         paper_clean: assets.paper_clean || null,
         reveal_map: assets.reveal_map || null,
+        compare: assets.compare || null,
       };
       const hwMeta = project.handwriting && typeof project.handwriting === 'object' ? project.handwriting : {};
       state.handwriting.enabled = !!hwMeta.enabled;
       if (typeof hwMeta.sensitivity === 'number') state.handwriting.sensitivity = hwMeta.sensitivity;
       if (typeof hwMeta.softness === 'number') state.handwriting.softness = hwMeta.softness;
+      if (typeof hwMeta.endHoldSec === 'number' && Number.isFinite(hwMeta.endHoldSec)) {
+        state.handwriting.endHoldSec = Math.max(0, Math.min(8, hwMeta.endHoldSec));
+      } else if (typeof hwMeta.endHold === 'number' && Number.isFinite(hwMeta.endHold)) {
+        state.handwriting.endHoldSec = Math.max(0, Math.min(8, Math.round(hwMeta.endHold * state.duration * 2) / 2));
+      } else {
+        state.handwriting.endHoldSec = 1.5;
+      }
+      state.handwriting.zoomOutEnd = hwMeta.zoomOutEnd !== false;
       if (typeof hwMeta.angle === 'number') state.handwriting.angle = hwMeta.angle;
       if (typeof hwMeta.followCam === 'boolean') state.handwriting.followCam = hwMeta.followCam;
       if (typeof hwMeta.useCutoutRoi === 'boolean') state.handwriting.useCutoutRoi = hwMeta.useCutoutRoi;
@@ -3760,12 +4703,17 @@ async function boot() {
       const pfMeta = project.paperFold && typeof project.paperFold === 'object' ? project.paperFold : {};
       state.paperFold.enabled = !!pfMeta.enabled;
       state.paperFold.showSeal = pfMeta.showSeal !== false;
+      state.caption = normalizeCaption(project.caption);
+      state.compare = normalizeCompare(project.compare);
+      captionVersion++;
+      lastCaptionPreviewKey = '';
       annotationsVersion++;
 
       liveCam.manualOverride = false;
       state.playing = false;
       playBtn.textContent = 'Play';
       syncUiFromState();
+      syncDocModulesOpenState();
       rebuildCutoutMeshes();
 
       // Bühne laden: stage → work → original (das erste, das existiert)
@@ -3807,6 +4755,12 @@ async function boot() {
           ]);
         } catch (_) { /* Brief-Assets bleiben leer */ }
       }
+      let newCompareTex = null;
+      if (assets.compare) {
+        try {
+          newCompareTex = await loadServerTexture(serverFileUrl(projectId, assets.compare));
+        } catch (_) { /* Vergleichsbild bleibt leer */ }
+      }
       if (newBaseTex) {
         setTextures(newBaseTex, newDepthTex, newBaseTex.image.naturalWidth, newBaseTex.image.naturalHeight);
       } else if (newDepthTex) {
@@ -3814,7 +4768,9 @@ async function boot() {
       }
       setMaskTexture(newMaskTex);
       setBgCleanTexture(newBgCleanTex);
+      setCompareTexture(newCompareTex);
       setHandwritingTextures(newPaperCleanTex, newInkMaskTex, newRevealMapTex);
+      syncUiFromState();
       if (newBgCleanTex) {
         lastInpaintedMask = state.assets.mask_selected || state.assets.mask || null;
         bgDirty = false;
@@ -3921,6 +4877,8 @@ async function boot() {
       );
       const depthAsset = (result && result.depth_asset) || 'depth_16bit.png';
       state.assets.depth = depthAsset;
+      selState.depthCanUndo = false;
+      selState.depthHasOrig = false;
       try {
         const depthTex = await loadServerTexture(serverFileUrl(activeProjectId, depthAsset));
         setTextures(null, depthTex, 1, 1);
@@ -3962,6 +4920,8 @@ async function boot() {
       handwriting: state.handwriting,
       annotations: state.annotations,
       paperFold: state.paperFold,
+      caption: state.caption,
+      compare: state.compare,
     };
     const saveBtn = triggerBtn || el('btn-save-project');
     try {
@@ -4133,24 +5093,41 @@ async function boot() {
         nameEl.className = 'export-item-name';
         nameEl.textContent = item.filename;
         nameEl.title = item.filename;
+        const isImage = item.kind === 'image' || /\.(jpg|jpeg|png)$/i.test(item.filename || '');
         const sizeEl = document.createElement('span');
         sizeEl.className = 'export-item-size';
-        const mb = typeof item.size_bytes === 'number' ? (item.size_bytes / 1048576).toFixed(1) + ' MB' : '';
-        sizeEl.textContent = mb;
+        let sizeTxt = '';
+        if (typeof item.size_bytes === 'number') {
+          sizeTxt = item.size_bytes < 1048576
+            ? Math.max(1, Math.round(item.size_bytes / 1024)) + ' KB'
+            : (item.size_bytes / 1048576).toFixed(1) + ' MB';
+        }
+        sizeEl.textContent = sizeTxt;
         meta.append(nameEl, sizeEl);
 
-        const playBtnItem = document.createElement('button');
-        playBtnItem.type = 'button';
-        playBtnItem.textContent = '▶';
-        playBtnItem.title = 'Im Browser abspielen';
-        playBtnItem.addEventListener('click', () => {
-          showExportPreview(item.download_url, item.filename);
-          const vid = el('export-video-preview');
-          if (vid) {
-            vid.scrollIntoView({ block: 'nearest' });
-            vid.play().catch(() => {});
-          }
-        });
+        let previewCtrl;
+        if (isImage) {
+          previewCtrl = document.createElement('a');
+          previewCtrl.className = 'export-dl-btn';
+          previewCtrl.href = item.download_url;
+          previewCtrl.target = '_blank';
+          previewCtrl.rel = 'noopener';
+          previewCtrl.textContent = '🖼';
+          previewCtrl.title = 'Vorschaubild öffnen';
+        } else {
+          previewCtrl = document.createElement('button');
+          previewCtrl.type = 'button';
+          previewCtrl.textContent = '▶';
+          previewCtrl.title = 'Im Browser abspielen';
+          previewCtrl.addEventListener('click', () => {
+            showExportPreview(item.download_url, item.filename);
+            const vid = el('export-video-preview');
+            if (vid) {
+              vid.scrollIntoView({ block: 'nearest' });
+              vid.play().catch(() => {});
+            }
+          });
+        }
 
         const dlA = document.createElement('a');
         dlA.className = 'export-dl-btn';
@@ -4163,7 +5140,7 @@ async function boot() {
         delItemBtn.type = 'button';
         delItemBtn.className = 'danger-outline';
         delItemBtn.textContent = '×';
-        delItemBtn.title = 'Video löschen';
+        delItemBtn.title = isImage ? 'Vorschaubild löschen' : 'Video löschen';
         delItemBtn.addEventListener('click', async () => {
           // 2-Klick Inline-Bestätigung statt Browser-confirm()
           if (delItemBtn.dataset.armed !== '1') {
@@ -4179,14 +5156,14 @@ async function boot() {
           }
           try {
             await apiJson(`/api/exports/${encodeURIComponent(item.filename)}`, { method: 'DELETE' });
-            showToast(`Video „${item.filename}“ gelöscht.`, 'ok', 2000);
+            showToast(`„${item.filename}“ gelöscht.`, 'ok', 2000);
             await refreshExportsList();
           } catch (err) {
             showToast('Löschen fehlgeschlagen: ' + err.message, 'error');
           }
         });
 
-        row.append(meta, playBtnItem, dlA, delItemBtn);
+        row.append(meta, previewCtrl, dlA, delItemBtn);
         container.appendChild(row);
       }
     } catch (_) {
@@ -4200,6 +5177,54 @@ async function boot() {
     flashButtonSuccess(el('btn-refresh-projects'), '✓ Aktualisiert', 1600);
     setActionStatus(`Projektliste aktualisiert (${timeStampHHMM()}).`, 'ok');
   });
+  {
+    const expZipBtn = el('btn-bundle-export');
+    const impZipBtn = el('btn-bundle-import');
+    const impZipInput = el('bundle-import-file');
+    if (expZipBtn) {
+      expZipBtn.addEventListener('click', () => {
+        if (!activeProjectId || !backendOnline) return;
+        const a = document.createElement('a');
+        a.href = `/api/projects/${encodeURIComponent(activeProjectId)}/bundle`;
+        a.download = `${activeProjectId}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast('Projekt-Paket (.zip) wird heruntergeladen …', 'ok', 2200);
+      });
+    }
+    if (impZipBtn && impZipInput) {
+      impZipBtn.addEventListener('click', () => {
+        if (!backendOnline || aiJobRunning || isExporting) return;
+        impZipInput.value = '';
+        impZipInput.click();
+      });
+      impZipInput.addEventListener('change', async () => {
+        const file = impZipInput.files && impZipInput.files[0];
+        if (!file) return;
+        const fd = new FormData();
+        fd.append('file', file);
+        setActionStatus(`Importiere Projekt-Paket „${file.name}“ …`, 'busy');
+        try {
+          const res = await withBusyButton(impZipBtn, 'Importiere …', () =>
+            apiJson('/api/projects/import', { method: 'POST', body: fd })
+          );
+          await refreshProjectList();
+          if (res && res.id) {
+            await loadProjectById(res.id);
+          }
+          const label = (res && res.name) ? res.name : (res && res.id) || file.name;
+          setActionStatus(`Projekt „${label}“ importiert (${res.files_imported || '?'} Dateien).`, 'ok');
+          showToast(`Projekt „${label}“ erfolgreich importiert.`, 'ok');
+        } catch (err) {
+          setActionStatus('Projekt-Import fehlgeschlagen: ' + err.message, 'error');
+          showToast('Projekt-Import fehlgeschlagen: ' + err.message, 'error');
+        } finally {
+          impZipInput.value = '';
+        }
+      });
+    }
+  }
   projectSelectEl.addEventListener('change', () => {
     if (projectDirty && activeProjectId && projectSelectEl.value && projectSelectEl.value !== activeProjectId) {
       if (!confirm('Es gibt ungespeicherte Änderungen. Trotzdem zu einem anderen Projekt wechseln?')) {
@@ -4360,7 +5385,74 @@ async function boot() {
     }
   }
 
-  el('btn-toggle-select').addEventListener('click', () => setSelectMode(!selectMode));
+  el('btn-toggle-select').addEventListener('click', () => {
+    if (selectMode && isDepthPaintTool(selState.tool)) {
+      selState.tool = 'box';
+      updateSegmentControls();
+      drawSelectOverlay();
+      return;
+    }
+    if (!selectMode && isDepthPaintTool(selState.tool)) {
+      selState.tool = 'box';
+    }
+    setSelectMode(!selectMode);
+  });
+  {
+    const depthPaintBtn = el('btn-depth-paint');
+    if (depthPaintBtn) {
+      depthPaintBtn.addEventListener('click', () => {
+        if (selectMode && isDepthPaintTool(selState.tool)) {
+          setSelectMode(false);
+          return;
+        }
+        if (!isDepthPaintTool(selState.tool)) selState.tool = 'depth_near';
+        setSelectMode(true);
+        updateSegmentControls();
+        drawSelectOverlay();
+      });
+    }
+    for (const btn of depthToolBtns) {
+      btn.addEventListener('click', () => {
+        selState.tool = btn.dataset.tool || 'depth_near';
+        if (selectOverlayEl) selectOverlayEl.style.cursor = '';
+        if (!selectMode) setSelectMode(true);
+        updateSegmentControls();
+        drawSelectOverlay();
+      });
+    }
+    const dSize = el('depth-brush-size');
+    const dSizeVal = el('depth-brush-size-val');
+    if (dSize) {
+      dSize.addEventListener('input', () => {
+        selState.depthBrushRadius = Math.max(4, parseInt(dSize.value, 10) || 48);
+        if (dSizeVal) dSizeVal.textContent = String(selState.depthBrushRadius);
+        if (selectMode) drawSelectOverlay();
+      });
+    }
+    const dStr = el('depth-brush-strength');
+    const dStrVal = el('depth-brush-strength-val');
+    if (dStr) {
+      dStr.addEventListener('input', () => {
+        const pct = Math.max(5, Math.min(60, parseInt(dStr.value, 10) || 18));
+        selState.depthBrushStrength = pct / 100;
+        if (dStrVal) dStrVal.textContent = String(pct);
+      });
+    }
+    const dOp = el('depth-overlay-opacity');
+    const dOpVal = el('depth-overlay-opacity-val');
+    if (dOp) {
+      dOp.addEventListener('input', () => {
+        const pct = Math.max(0, Math.min(100, parseInt(dOp.value, 10) || 0));
+        selState.depthOverlayOpacity = pct / 100;
+        if (dOpVal) dOpVal.textContent = String(pct);
+        if (selectMode) drawSelectOverlay();
+      });
+    }
+    const dUndo = el('btn-depth-undo');
+    if (dUndo) dUndo.addEventListener('click', () => undoDepthPaint(false));
+    const dReset = el('btn-depth-reset');
+    if (dReset) dReset.addEventListener('click', () => undoDepthPaint(true));
+  }
   {
     const autoBtn = el('btn-auto-segment');
     if (autoBtn) autoBtn.addEventListener('click', runAutoSegmentJob);
@@ -4419,7 +5511,9 @@ async function boot() {
     const floatUndoBtn = el('btn-sel-undo');
     if (floatUndoBtn) {
       floatUndoBtn.addEventListener('click', () => {
-        if (selState.tool === 'vector') {
+        if (isDepthPaintTool(selState.tool)) {
+          undoDepthPaint(false);
+        } else if (selState.tool === 'vector') {
           el('btn-vector-undo')?.click();
         } else {
           el('btn-undo-point')?.click();
@@ -4575,6 +5669,18 @@ async function boot() {
         drawSelectOverlay();
         return;
       }
+      if (isDepthPaintTool(selState.tool)) {
+        if (e.button !== 0) return;
+        selState.brushStroke = {
+          mode: selState.tool === 'depth_near' ? 'near' : 'far',
+          radius: selState.depthBrushRadius || 48,
+          strength: selState.depthBrushStrength || 0.18,
+          points: [pt],
+        };
+        try { selectOverlayEl.setPointerCapture(e.pointerId); } catch (_) { /* optional */ }
+        drawSelectOverlay();
+        return;
+      }
       if (e.button === 2) {
         selState.points.push([pt[0], pt[1], 0]);
         drawSelectOverlay();
@@ -4608,7 +5714,7 @@ async function boot() {
         vectorPaths.handlePointerMove(e);
         return;
       }
-      if (selState.tool === 'brush_add' || selState.tool === 'brush_erase') {
+      if (selState.tool === 'brush_add' || selState.tool === 'brush_erase' || isDepthPaintTool(selState.tool)) {
         const rect = selectOverlayEl.getBoundingClientRect();
         selState.brushHoverPx = [e.clientX - rect.left, e.clientY - rect.top];
         if (selState.brushStroke) {
@@ -4635,7 +5741,11 @@ async function boot() {
         const stroke = selState.brushStroke;
         selState.brushStroke = null;
         drawSelectOverlay();
-        commitBrushStroke(stroke);
+        if (stroke.mode === 'near' || stroke.mode === 'far') {
+          commitDepthStroke(stroke);
+        } else {
+          commitBrushStroke(stroke);
+        }
         return;
       }
       if (!selState.dragStart || !selState.dragCurrent) return;
@@ -4802,6 +5912,36 @@ async function boot() {
     if (exportAbortController) exportAbortController.abort();
   });
 
+  // Multi-Format- & Thumbnail-Optionen im Export-Tab ein-/ausblenden
+  {
+    const multiCb = el('export-multi-format');
+    const multiOpts = el('export-multi-options');
+    const resSel = el('export-resolution');
+    if (multiCb && multiOpts) {
+      const syncMulti = () => {
+        multiOpts.hidden = !multiCb.checked;
+        if (resSel) resSel.disabled = !!multiCb.checked;
+      };
+      multiCb.addEventListener('change', syncMulti);
+      syncMulti();
+    }
+    const thumbCb = el('export-thumb-enable');
+    const thumbOpts = el('export-thumb-options');
+    if (thumbCb && thumbOpts) {
+      const syncThumb = () => { thumbOpts.hidden = !thumbCb.checked; };
+      thumbCb.addEventListener('change', syncThumb);
+      syncThumb();
+    }
+  }
+
+  function formatTagForResolution(resStr) {
+    if (resStr === '1920x1080') return '16x9';
+    if (resStr === '1080x1920') return '9x16';
+    if (resStr === '1080x1080') return '1x1';
+    if (resStr === '1280x720') return '720p';
+    return String(resStr || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16);
+  }
+
   el('btn-export-video').addEventListener('click', async () => {
     if (isExporting) return;
     if (selectMode) setSelectMode(false);
@@ -4811,12 +5951,39 @@ async function boot() {
     }
 
     const fps = parseFloat(el('export-fps').value) || 25;
-    const parts = el('export-resolution').value.split('x');
-    const outW = Math.max(2, parseInt(parts[0], 10) || 1920);
-    const outH = Math.max(2, parseInt(parts[1], 10) || 1080);
+    const multiEnabled = !!(el('export-multi-format') && el('export-multi-format').checked);
+    const targets = [];
+    if (multiEnabled) {
+      const checks = document.querySelectorAll('#export-multi-options input[type="checkbox"][data-export-fmt]');
+      for (const cb of checks) {
+        if (!cb.checked) continue;
+        const resStr = cb.dataset.exportFmt || '';
+        const parts = resStr.split('x');
+        const w = Math.max(2, parseInt(parts[0], 10) || 1920);
+        const h = Math.max(2, parseInt(parts[1], 10) || 1080);
+        targets.push({ width: w, height: h, tag: cb.dataset.exportTag || formatTagForResolution(resStr) });
+      }
+      if (targets.length === 0) {
+        setExportStatus('Bitte mindestens ein Format für den Multi-Format-Export auswählen.', true);
+        showToast('Bitte mindestens ein Export-Format anhaken.', 'error');
+        return;
+      }
+    } else {
+      const resStr = el('export-resolution').value;
+      const parts = resStr.split('x');
+      targets.push({
+        width: Math.max(2, parseInt(parts[0], 10) || 1920),
+        height: Math.max(2, parseInt(parts[1], 10) || 1080),
+        tag: formatTagForResolution(resStr),
+      });
+    }
+
     const encoder = el('export-encoder').disabled ? null : el('export-encoder').value;
     const crf = Math.min(30, Math.max(14, parseInt(el('export-quality').value, 10) || 20));
     const loopSettings = getExportLoopSettings();
+    const thumbEnabled = !!(el('export-thumb-enable') && el('export-thumb-enable').checked);
+    const thumbFormat = thumbEnabled ? (el('export-thumb-format')?.value || 'jpg') : 'none';
+    const thumbPosMode = el('export-thumb-pos')?.value || 'mid';
 
     // Aktuellen Zustand sichern, um ihn nach dem Export exakt wiederherzustellen
     const prevPixelRatio = renderer.getPixelRatio();
@@ -4824,6 +5991,13 @@ async function boot() {
     const prevPlaying = state.playing;
     const prevManualOverride = liveCam.manualOverride;
     const prevGrainSize = mainMat.uniforms.uGrainSize.value;
+
+    const totalFrames = Math.max(2, Math.round(state.duration * fps));
+    const thumbIndex = thumbEnabled
+      ? (thumbPosMode === 'current'
+        ? Math.max(0, Math.min(totalFrames - 1, Math.round(prevProgress * (totalFrames - 1))))
+        : Math.floor(totalFrames / 2))
+      : null;
 
     const btnExport = el('btn-export-video');
     const btnCancel = el('btn-cancel-export');
@@ -4836,10 +6010,6 @@ async function boot() {
     state.playing = false;
     playBtn.textContent = 'Play';
     renderer.setPixelRatio(1);
-    renderer.setSize(outW, outH, false);
-    camera.aspect = outW / outH;
-    camera.updateProjectionMatrix();
-    mainMat.uniforms.uGrainSize.value = Math.max(1.0, outH / 480.0);
 
     exportAbortController = new AbortController();
     const signal = exportAbortController.signal;
@@ -4850,57 +6020,102 @@ async function boot() {
     progressEl.value = 0;
     dlLink.classList.add('hidden');
     dlLink.removeAttribute('href');
-    setExportStatus('Export wird gestartet…');
+    setExportStatus(targets.length > 1 ? `Multi-Format-Export (${targets.length} Formate) wird gestartet…` : 'Export wird gestartet…');
 
     let exportId = null;
+    const finishedResults = [];
     try {
-      const start = await apiJson(`/api/projects/${pid}/export/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const totalSteps = targets.length * totalFrames;
+      for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+        if (signal.aborted) throw new DOMException('Export abgebrochen', 'AbortError');
+        const target = targets[tIdx];
+        const outW = target.width;
+        const outH = target.height;
+        const prefix = targets.length > 1 ? `[${tIdx + 1}/${targets.length} · ${target.tag}] ` : '';
+
+        renderer.setSize(outW, outH, false);
+        camera.aspect = outW / outH;
+        camera.updateProjectionMatrix();
+        mainMat.uniforms.uGrainSize.value = Math.max(1.0, outH / 480.0);
+
+        const startBody = {
           fps, width: outW, height: outH, encoder, crf_or_cq: crf,
           loop_mode: loopSettings.loopMode,
           loop_count: loopSettings.loopCount,
           loop_hold_sec: loopSettings.holdSec,
           loop_fade_sec: loopSettings.fadeSec,
-        }),
-        signal,
-      });
-      exportId = start.export_id;
+          format_tag: target.tag,
+          thumbnail_format: thumbFormat,
+        };
+        if (thumbIndex !== null) startBody.thumbnail_index = thumbIndex;
 
-      const totalFrames = Math.max(2, Math.round(state.duration * fps));
-      for (let i = 0; i < totalFrames; i++) {
-        if (signal.aborted) throw new DOMException('Export abgebrochen', 'AbortError');
-        // Deterministische Clip-Zeit: Frame i entspricht exakt der Zeit i/fps
-        const progress = totalFrames > 1 ? i / (totalFrames - 1) : 0;
-        renderAtProgress(progress, i / fps);
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-        if (!blob) throw new Error('Frame konnte nicht als PNG erzeugt werden (Canvas leer?)');
-        await apiJson(`/api/projects/${pid}/export/${encodeURIComponent(exportId)}/frame/${i}`, {
+        const start = await apiJson(`/api/projects/${pid}/export/start`, {
           method: 'POST',
-          headers: { 'Content-Type': 'image/png' },
-          body: blob,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(startBody),
           signal,
         });
-        progressEl.value = (i + 1) / totalFrames;
-        setExportStatus(`Frame ${i + 1} / ${totalFrames}`);
+        exportId = start.export_id;
+
+        let exportCompCanvas = null;
+        let exportCompCtx = null;
+        if (hasCaptionText(state.caption)) {
+          exportCompCanvas = document.createElement('canvas');
+          exportCompCanvas.width = outW;
+          exportCompCanvas.height = outH;
+          exportCompCtx = exportCompCanvas.getContext('2d');
+        }
+        for (let i = 0; i < totalFrames; i++) {
+          if (signal.aborted) throw new DOMException('Export abgebrochen', 'AbortError');
+          // Deterministische Clip-Zeit: Frame i entspricht exakt der Zeit i/fps
+          const progress = totalFrames > 1 ? i / (totalFrames - 1) : 0;
+          renderAtProgress(progress, i / fps);
+          let captureCanvas = canvas;
+          if (exportCompCanvas && exportCompCtx) {
+            exportCompCtx.clearRect(0, 0, outW, outH);
+            exportCompCtx.drawImage(canvas, 0, 0, outW, outH);
+            drawCaptionOverlay(exportCompCtx, outW, outH, state.caption, progress);
+            captureCanvas = exportCompCanvas;
+          }
+          const blob = await new Promise((resolve) => captureCanvas.toBlob(resolve, 'image/png'));
+          if (!blob) throw new Error('Frame konnte nicht als PNG erzeugt werden (Canvas leer?)');
+          await apiJson(`/api/projects/${pid}/export/${encodeURIComponent(exportId)}/frame/${i}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'image/png' },
+            body: blob,
+            signal,
+          });
+          progressEl.value = (tIdx * totalFrames + i + 1) / totalSteps;
+          setExportStatus(`${prefix}Frame ${i + 1} / ${totalFrames}`);
+        }
+
+        setExportStatus(`${prefix}${loopSettings.loopMode !== 'none' ? 'Video & Schleife werden zusammengesetzt …' : 'Video wird kodiert …'}`);
+        const fin = await apiJson(`/api/projects/${pid}/export/${encodeURIComponent(exportId)}/finish`, {
+          method: 'POST',
+          signal,
+        });
+        exportId = null; // finish hat das Arbeitsverzeichnis bereits wieder entfernt
+        finishedResults.push(fin);
       }
 
-      if (loopSettings.loopMode !== 'none') {
-        setExportStatus('Video & Schleife werden zusammengesetzt …');
+      if (finishedResults.length === 1) {
+        const fin = finishedResults[0];
+        let msg = `Fertig: ${fin.filename} · ${fin.encoder_used} · ${(fin.size_bytes / 1048576).toFixed(1)} MB`;
+        if (fin.fallback_triggered) msg += ' (Fallback-Encoder wurde genutzt)';
+        if (typeof fin.duration_sec === 'number') msg += ` · ca. ${formatDe(fin.duration_sec, 1)} Sek.`;
+        if (typeof fin.frames === 'number') msg += ` · ${formatDe(fin.frames, 0)} Frames`;
+        if (fin.thumbnail_filename) msg += ` · Thumbnail: ${fin.thumbnail_filename}`;
+        setExportStatus(msg);
+        showToast(`Video-Export fertig: ${fin.filename}`, 'ok');
+        showExportPreview(fin.download_url, fin.filename);
+      } else {
+        const names = finishedResults.map((r) => r.filename);
+        const thumbs = finishedResults.filter((r) => r.thumbnail_filename).length;
+        const thumbNote = thumbs > 0 ? ` + ${thumbs} Vorschaubild(er)` : '';
+        setExportStatus(`Fertig (${finishedResults.length} Formate${thumbNote}): ${names.join(' · ')}`);
+        showToast(`Multi-Format-Export fertig (${finishedResults.length} Videos${thumbNote}).`, 'ok');
+        showExportPreview(finishedResults[0].download_url, finishedResults[0].filename);
       }
-      const fin = await apiJson(`/api/projects/${pid}/export/${encodeURIComponent(exportId)}/finish`, {
-        method: 'POST',
-        signal,
-      });
-      exportId = null; // finish hat das Arbeitsverzeichnis bereits wieder entfernt
-      let msg = `Fertig: ${fin.filename} · ${fin.encoder_used} · ${(fin.size_bytes / 1048576).toFixed(1)} MB`;
-      if (fin.fallback_triggered) msg += ' (Fallback-Encoder wurde genutzt)';
-      if (typeof fin.duration_sec === 'number') msg += ` · ca. ${formatDe(fin.duration_sec, 1)} Sek.`;
-      if (typeof fin.frames === 'number') msg += ` · ${formatDe(fin.frames, 0)} Frames`;
-      setExportStatus(msg);
-      showToast(`Video-Export fertig: ${fin.filename}`, 'ok');
-      showExportPreview(fin.download_url, fin.filename);
       refreshExportsList();
     } catch (err) {
       // Aufräumen: Server-Arbeitsverzeichnis löschen (ohne Signal, damit der Lösch-Request durchgeht)
@@ -4913,6 +6128,7 @@ async function boot() {
       const aborted = !!(err && err.name === 'AbortError');
       setExportStatus(aborted ? 'Export abgebrochen.' : `Export fehlgeschlagen: ${err.message}`, !aborted);
       showToast(aborted ? 'Export abgebrochen.' : `Export fehlgeschlagen: ${err.message}`, 'error');
+      if (finishedResults.length > 0) refreshExportsList();
     } finally {
       isExporting = false;
       exportAbortController = null;
@@ -5043,6 +6259,29 @@ async function boot() {
       projectDirty = true;
       updateDirtyUi();
     });
+    el('hw-end-hold')?.addEventListener('input', (e) => {
+      const prevSec = typeof state.handwriting.endHoldSec === 'number' && Number.isFinite(state.handwriting.endHoldSec)
+        ? state.handwriting.endHoldSec
+        : 1.5;
+      const nextSec = Math.max(0, Math.min(8, parseFloat(e.target.value) || 0));
+      const delta = nextSec - prevSec;
+      state.handwriting.endHoldSec = nextSec;
+      // Clip-Dauer automatisch um die geänderte Lesezeit anpassen, damit die Schreibzeit konstant bleibt
+      const nextDur = Math.max(Math.max(1.0, nextSec + 1.0), Math.min(30.0, Math.round((state.duration + delta) * 2) / 2));
+      state.duration = nextDur;
+      if (el('duration')) {
+        el('duration').value = nextDur;
+        el('duration').dispatchEvent(new Event('change'));
+      }
+      if (el('val-hw-hold')) el('val-hw-hold').textContent = `${formatDe(nextSec, 1)} s`;
+      projectDirty = true;
+      updateDirtyUi();
+    });
+    el('hw-zoom-out-end')?.addEventListener('change', (e) => {
+      state.handwriting.zoomOutEnd = !!e.target.checked;
+      projectDirty = true;
+      updateDirtyUi();
+    });
     el('hw-follow-cam')?.addEventListener('change', (e) => {
       state.handwriting.followCam = !!e.target.checked;
       projectDirty = true;
@@ -5133,8 +6372,11 @@ async function boot() {
       const kind = el('ann-kind')?.value || 'underline';
       const style = el('ann-style')?.value || 'ink';
       const thickness = parseFloat(el('ann-thickness')?.value) || 1.0;
-      const startT = Math.max(0, Math.min(0.95, parseFloat(el('ann-start-t')?.value) || 0.15));
-      const endT = Math.max(startT + 0.05, Math.min(1.0, parseFloat(el('ann-end-t')?.value) || 0.55));
+      const dur = Math.max(1.0, state.duration || 6.0);
+      const startSec = Math.max(0, parseFloat(el('ann-start-t')?.value) || 0.9);
+      const endSec = Math.max(startSec + 0.2, parseFloat(el('ann-end-t')?.value) || Math.min(dur, startSec + 2.4));
+      const startT = Math.max(0, Math.min(0.95, startSec / dur));
+      const endT = Math.max(startT + 0.05, Math.min(1.0, endSec / dur));
       let points;
       if (kind === 'circle') {
         points = [{ x: r.x, y: r.y }, { x: r.x + r.w, y: r.y + r.h }];
@@ -5183,46 +6425,226 @@ async function boot() {
       projectDirty = true;
       updateDirtyUi();
     });
+
+    // Bauchbinde / Bildnachweis (Phase 11.1 – Zeitfenster in Sekunden)
+    const onCaptionChange = () => {
+      const dur = Math.max(1.0, state.duration || 6.0);
+      const sSec = parseFloat(el('caption-start-t')?.value);
+      const eSec = parseFloat(el('caption-end-t')?.value);
+      state.caption = normalizeCaption({
+        enabled: !!el('caption-enabled')?.checked,
+        title: el('caption-title')?.value || '',
+        subtitle: el('caption-subtitle')?.value || '',
+        credit: el('caption-credit')?.value || '',
+        position: el('caption-position')?.value || 'bottom_left',
+        start_t: Number.isFinite(sSec) ? sSec / dur : 0.08,
+        end_t: Number.isFinite(eSec) ? eSec / dur : 0.88,
+      });
+      if (el('caption-fields')) el('caption-fields').classList.toggle('hidden', !state.caption.enabled);
+      captionVersion++;
+      lastCaptionPreviewKey = '';
+      projectDirty = true;
+      updateDirtyUi();
+    };
+    el('caption-enabled')?.addEventListener('change', onCaptionChange);
+    el('caption-title')?.addEventListener('input', onCaptionChange);
+    el('caption-subtitle')?.addEventListener('input', onCaptionChange);
+    el('caption-credit')?.addEventListener('input', onCaptionChange);
+    el('caption-position')?.addEventListener('change', onCaptionChange);
+    el('caption-start-t')?.addEventListener('change', () => {
+      onCaptionChange();
+      const dur = Math.max(1.0, state.duration || 6.0);
+      if (el('caption-start-t')) el('caption-start-t').value = (Math.round(state.caption.start_t * dur * 10) / 10).toFixed(1);
+      if (el('caption-end-t')) el('caption-end-t').value = (Math.round(state.caption.end_t * dur * 10) / 10).toFixed(1);
+    });
+    el('caption-end-t')?.addEventListener('change', () => {
+      onCaptionChange();
+      const dur = Math.max(1.0, state.duration || 6.0);
+      if (el('caption-start-t')) el('caption-start-t').value = (Math.round(state.caption.start_t * dur * 10) / 10).toFixed(1);
+      if (el('caption-end-t')) el('caption-end-t').value = (Math.round(state.caption.end_t * dur * 10) / 10).toFixed(1);
+    });
+
+    // Vorher / Nachher („Damals & Heute“, Phase 11.4)
+    el('btn-compare-upload')?.addEventListener('click', () => {
+      el('compare-file-input')?.click();
+    });
+    el('compare-file-input')?.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      const uploadBtn = el('btn-compare-upload');
+      if (activeProjectId) {
+        try {
+          setActionStatus('Vergleichsbild wird hochgeladen …', 'busy');
+          const fd = new FormData();
+          fd.append('file', file);
+          const res = await withBusyButton(uploadBtn, 'Lade hoch …', () =>
+            apiJson(`/api/projects/${encodeURIComponent(activeProjectId)}/compare`, {
+              method: 'POST',
+              body: fd,
+            })
+          );
+          const assetName = (res && res.asset) ? res.asset : 'compare.png';
+          state.assets.compare = assetName;
+          const tex = await loadServerTexture(serverFileUrl(activeProjectId, assetName));
+          setCompareTexture(tex);
+          state.compare.enabled = true;
+          projectDirty = true;
+          updateDirtyUi();
+          syncUiFromState();
+          setActionStatus(`Vergleichsbild geladen (${timeStampHHMM()}).`, 'ok');
+          showToast('Vergleichsbild geladen und aktiviert.', 'ok');
+        } catch (err) {
+          setActionStatus('Vergleichsbild-Upload fehlgeschlagen: ' + err.message, 'error');
+          showToast('Vergleichsbild-Upload fehlgeschlagen: ' + err.message, 'error');
+        }
+      } else {
+        // Offline-Vorschau ohne Server-Projekt (Demo / lokale Datei)
+        const url = URL.createObjectURL(file);
+        try {
+          const tex = await loadServerTexture(url);
+          setCompareTexture(tex);
+          state.assets.compare = null;
+          state.compare.enabled = true;
+          syncUiFromState();
+          showToast('Lokales Vergleichsbild für Vorschau geladen.', 'ok');
+        } catch (err) {
+          showToast('Vergleichsbild nicht lesbar: ' + err.message, 'error');
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+    });
+    el('btn-compare-delete')?.addEventListener('click', async () => {
+      if (activeProjectId) {
+        try {
+          await apiJson(`/api/projects/${encodeURIComponent(activeProjectId)}/compare`, { method: 'DELETE' });
+        } catch (err) {
+          showToast('Entfernen fehlgeschlagen: ' + err.message, 'error');
+          return;
+        }
+      }
+      setCompareTexture(null);
+      state.assets.compare = null;
+      state.compare.enabled = false;
+      projectDirty = true;
+      updateDirtyUi();
+      syncUiFromState();
+      showToast('Vergleichsbild entfernt.', 'ok');
+    });
+    const onCompareChange = () => {
+      const dur = Math.max(1.0, state.duration || 6.0);
+      const sSec = parseFloat(el('compare-start-t')?.value);
+      const eSec = parseFloat(el('compare-end-t')?.value);
+      const soft = parseFloat(el('compare-softness')?.value);
+      state.compare = normalizeCompare({
+        enabled: !!el('compare-enabled')?.checked,
+        mode: el('compare-mode')?.value || 'wipe_h',
+        softness: Number.isFinite(soft) ? soft : 0.04,
+        divider: !!el('compare-divider')?.checked,
+        reverse: !!el('compare-reverse')?.checked,
+        start_t: Number.isFinite(sSec) ? sSec / dur : 0.08,
+        end_t: Number.isFinite(eSec) ? eSec / dur : 0.92,
+      });
+      if (el('compare-wipe-opts')) el('compare-wipe-opts').classList.toggle('hidden', state.compare.mode === 'fade');
+      if (el('val-compare-soft')) el('val-compare-soft').textContent = `${Math.round((state.compare.softness / 0.20) * 100)} %`;
+      projectDirty = true;
+      updateDirtyUi();
+    };
+    el('compare-enabled')?.addEventListener('change', onCompareChange);
+    el('compare-mode')?.addEventListener('change', onCompareChange);
+    el('compare-softness')?.addEventListener('input', onCompareChange);
+    el('compare-divider')?.addEventListener('change', onCompareChange);
+    el('compare-reverse')?.addEventListener('change', onCompareChange);
+    el('compare-start-t')?.addEventListener('change', () => {
+      onCompareChange();
+      const dur = Math.max(1.0, state.duration || 6.0);
+      if (el('compare-start-t')) el('compare-start-t').value = (Math.round(state.compare.start_t * dur * 10) / 10).toFixed(1);
+      if (el('compare-end-t')) el('compare-end-t').value = (Math.round(state.compare.end_t * dur * 10) / 10).toFixed(1);
+    });
+    el('compare-end-t')?.addEventListener('change', () => {
+      onCompareChange();
+      const dur = Math.max(1.0, state.duration || 6.0);
+      if (el('compare-start-t')) el('compare-start-t').value = (Math.round(state.compare.start_t * dur * 10) / 10).toFixed(1);
+      if (el('compare-end-t')) el('compare-end-t').value = (Math.round(state.compare.end_t * dur * 10) / 10).toFixed(1);
+    });
   }
 
   // Deterministisches Rendern eines einzelnen Zeitpunkts – gemeinsame Basis für
   // Live-Vorschau und Video-Export (identische Clip-Zeit => identische Frames).
   function renderAtProgress(progress, clipTimeSec) {
     const eased = easeInOutCubic(progress);
-    const ks = state.keyframes.start;
-    const ke = state.keyframes.end;
     const isDoc = state.mode === 'document';
     const revealActive = isDoc
       && !!state.handwriting.enabled
       && !!paperCleanTex
       && !!inkMaskTex
       && !!revealMapTex;
+    // Lesezeit am Ende (Sekunden): Schrift endet bei (duration - endHoldSec) und bleibt danach stehen
+    const hwHoldSecRaw = typeof state.handwriting.endHoldSec === 'number' && Number.isFinite(state.handwriting.endHoldSec)
+      ? Math.max(0, Math.min(8, state.handwriting.endHoldSec))
+      : 1.5;
+    const hwHoldSecClamped = Math.min(hwHoldSecRaw, Math.max(0, state.duration - 0.5));
+    const hwEndHold = state.duration > 0 ? hwHoldSecClamped / state.duration : 0;
+    const hwWriteSpan = Math.max(0.15, 1.0 - hwEndHold);
+    const revealNorm = Math.max(0, Math.min(1, progress / hwWriteSpan));
 
     if (!liveCam.manualOverride) {
-      let px = ks.pos[0] + (ke.pos[0] - ks.pos[0]) * eased;
-      let py = ks.pos[1] + (ke.pos[1] - ks.pos[1]) * eased;
-      const pz = ks.pos[2] + (ke.pos[2] - ks.pos[2]) * eased;
-      let tx = ks.target[0] + (ke.target[0] - ks.target[0]) * eased;
-      let ty = ks.target[1] + (ke.target[1] - ks.target[1]) * eased;
-      const tz = ks.target[2] + (ke.target[2] - ks.target[2]) * eased;
+      const camSample = evaluateCameraKeyframes(state.keyframes, progress);
+      let px = camSample.pos[0];
+      let py = camSample.pos[1];
+      let pz = camSample.pos[2];
+      let tx = camSample.target[0];
+      let ty = camSample.target[1];
+      let tz = camSample.target[2];
+      let fov = camSample.fov;
 
       // Optionale Schreib-Kamera: folgt sanft und deterministisch der aktuellen Schreibposition
       if (revealActive && state.handwriting.followCam && revealTrack.length >= 2) {
-        const fIdx = Math.max(0, Math.min(revealTrack.length - 1, progress * (revealTrack.length - 1)));
+        const fIdx = Math.max(0, Math.min(revealTrack.length - 1, revealNorm * (revealTrack.length - 1)));
         const i0 = Math.floor(fIdx);
         const i1 = Math.min(revealTrack.length - 1, i0 + 1);
         const frac = fIdx - i0;
         const wx = revealTrack[i0].x + (revealTrack[i1].x - revealTrack[i0].x) * frac;
         const wy = revealTrack[i0].y + (revealTrack[i1].y - revealTrack[i0].y) * frac;
-        tx = tx * 0.45 + wx * 0.55;
-        ty = ty * 0.45 + wy * 0.55;
-        px = px * 0.55 + wx * 0.45;
-        py = py * 0.55 + wy * 0.45;
+        // Sanftes vertikales Mitgleiten entlang der Zeilen; X stark gedämpft gegen Zeilenumbruch-Zittern
+        tx = tx * 0.85 + wx * 0.15;
+        ty = ty * 0.58 + wy * 0.42;
+        px = px * 0.88 + wx * 0.12;
+        py = py * 0.65 + wy * 0.35;
+      }
+
+      // Am Ende sanft in die Totale auf den ganzen Brief herausfahren
+      if (revealActive && state.handwriting.zoomOutEnd !== false) {
+        const zoomStart = hwEndHold > 0.02
+          ? Math.max(0, hwWriteSpan - Math.min(0.06, hwWriteSpan * 0.1))
+          : 0.78;
+        const zoomEnd = hwEndHold > 0.02
+          ? Math.min(1.0, hwWriteSpan + hwEndHold * 0.65)
+          : 1.0;
+        if (progress > zoomStart) {
+          const zo = easeInOutCubic(Math.max(0, Math.min(1, (progress - zoomStart) / Math.max(0.05, zoomEnd - zoomStart))));
+          const resSel = el('export-resolution');
+          const parts = (resSel ? resSel.value : '1920x1080').split('x');
+          const targetAspect = (parseInt(parts[0], 10) || 1920) / Math.max(2, parseInt(parts[1], 10) || 1080);
+          const fitFov = 34;
+          const tanHalf = Math.tan((fitFov * Math.PI / 180) * 0.5);
+          const zH = (planeH * 0.5) / tanHalf;
+          const zW = (planeW * 0.5) / (tanHalf * targetAspect);
+          const fitZ = Math.max(zH, zW) * 1.10;
+          px = px + (0 - px) * zo;
+          py = py + (0 - py) * zo;
+          pz = pz + (fitZ - pz) * zo;
+          tx = tx + (0 - tx) * zo;
+          ty = ty + (0 - ty) * zo;
+          tz = tz + (0 - tz) * zo;
+          fov = fov + (fitFov - fov) * zo;
+        }
       }
 
       liveCam.pos.set(px, py, pz);
       liveCam.target.set(tx, ty, tz);
-      liveCam.fov = ks.fov + (ke.fov - ks.fov) * eased;
+      liveCam.fov = fov;
     }
 
     const driftX = state.effects.handheld && (state.playing || isExporting) ? Math.sin(clipTimeSec * 0.9) * 0.012 : 0;
@@ -5236,7 +6658,9 @@ async function boot() {
 
     mainMat.uniforms.uIsParallax.value = isDoc ? 0.0 : 1.0;
     mainMat.uniforms.uRevealEnabled.value = revealActive ? 1.0 : 0.0;
-    mainMat.uniforms.uRevealProgress.value = progress;
+    // Leicht über 1.0 hinausfahren, damit auch die letzte Tintenkante vollständig trocken & scharf steht
+    const softPad = Math.max(0.01, state.handwriting.softness * 2.5);
+    mainMat.uniforms.uRevealProgress.value = revealNorm * (1.0 + softPad);
     mainMat.uniforms.uRevealSoftness.value = state.handwriting.softness;
 
     // 3D-Papier-Faltung („Brief faltet sich auf“, Phase 9.4)
@@ -5264,6 +6688,7 @@ async function boot() {
         ];
         const creaseT = [0.34 * Math.sin(topAngle * 0.5), 0.0, 0.36 * Math.sin(botAngle * 0.5)];
         const creaseB = [0.36 * Math.sin(botAngle * 0.5), 0.34 * Math.sin(topAngle * 0.5), 0.0];
+        const foldLookIdx = LOOK_PRESET_INDEX[state.effects.lookPreset] || 0;
         foldFrontMats.forEach((m, idx) => {
           m.uniforms.uMap.value = baseTex;
           m.uniforms.uShade.value = shades[idx];
@@ -5272,6 +6697,7 @@ async function boot() {
           m.uniforms.uGrainAmount.value = state.effects.grainAmount;
           m.uniforms.uGrainSize.value = gSize;
           m.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
+          m.uniforms.uLookPreset.value = foldLookIdx;
           m.uniforms.uTime.value = clipTimeSec;
         });
         foldBackMats.forEach((m, idx) => {
@@ -5281,6 +6707,7 @@ async function boot() {
           m.uniforms.uGrainAmount.value = state.effects.grainAmount;
           m.uniforms.uGrainSize.value = gSize;
           m.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
+          m.uniforms.uLookPreset.value = foldLookIdx;
           m.uniforms.uTime.value = clipTimeSec;
         });
       }
@@ -5315,15 +6742,55 @@ async function boot() {
     mainMat.uniforms.uDimStrength.value = state.effects.dimStrength;
     mainMat.uniforms.uGrainAmount.value = state.effects.grainAmount;
     mainMat.uniforms.uGrainSize.value = Math.max(1.0, canvas.height / 480.0);
+    const lookIdx = LOOK_PRESET_INDEX[state.effects.lookPreset] || 0;
     mainMat.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
+    mainMat.uniforms.uLookPreset.value = lookIdx;
     mainMat.uniforms.uTime.value = clipTimeSec;
+
+    // Vorher / Nachher („Damals & Heute“, Phase 11.4)
+    const compareActive = !!state.compare.enabled && !!compareTex && !foldActive;
+    const cmpStart = typeof state.compare.start_t === 'number' ? state.compare.start_t : 0.08;
+    const cmpEnd = typeof state.compare.end_t === 'number' ? state.compare.end_t : 0.92;
+    const cmpSpan = Math.max(0.01, cmpEnd - cmpStart);
+    const cmpRaw = Math.max(0, Math.min(1, (progress - cmpStart) / cmpSpan));
+    const cmpEased = easeInOutCubic(cmpRaw);
+    const cmpProg = state.compare.reverse ? (1.0 - cmpEased) : cmpEased;
+    const cmpModeIdx = COMPARE_MODE_INDEX[state.compare.mode] ?? 0;
+    const cmpSoft = typeof state.compare.softness === 'number' ? state.compare.softness : 0.04;
+    const cmpDiv = state.compare.divider !== false ? 1.0 : 0.0;
+
+    mainMat.uniforms.uCompareEnabled.value = compareActive ? 1.0 : 0.0;
+    mainMat.uniforms.uCompareMode.value = cmpModeIdx;
+    mainMat.uniforms.uCompareProgress.value = cmpProg;
+    mainMat.uniforms.uCompareSoftness.value = cmpSoft;
+    mainMat.uniforms.uCompareDivider.value = cmpDiv;
 
     // Cutout-Material jeden Frame mit denselben Werten synchronisieren,
     // damit das schwebende Rechteck nicht wie ein heller Aufkleber wirkt.
     cutoutMat.uniforms.uGrainAmount.value = state.effects.grainAmount;
     cutoutMat.uniforms.uGrainSize.value = Math.max(1.0, canvas.height / 480.0);
     cutoutMat.uniforms.uVignetteAmount.value = state.effects.vignetteAmount;
+    cutoutMat.uniforms.uLookPreset.value = lookIdx;
     cutoutMat.uniforms.uTime.value = clipTimeSec;
+    cutoutMat.uniforms.uCompareEnabled.value = compareActive ? 1.0 : 0.0;
+    cutoutMat.uniforms.uCompareMode.value = cmpModeIdx;
+    cutoutMat.uniforms.uCompareProgress.value = cmpProg;
+    cutoutMat.uniforms.uCompareSoftness.value = cmpSoft;
+    cutoutMat.uniforms.uCompareDivider.value = cmpDiv;
+
+    // Deterministische 3D-Atmosphäre (Staubpartikel & Lichtschein)
+    if (atmosphere && atmosphere.group) {
+      const atmoOn = !!state.effects.atmosphereEnabled;
+      atmosphere.group.visible = atmoOn;
+      if (atmoOn) {
+        const atmoAmt = typeof state.effects.atmosphereAmount === 'number' ? state.effects.atmosphereAmount : 0.45;
+        atmosphere.dustMat.uniforms.uTime.value = clipTimeSec;
+        atmosphere.dustMat.uniforms.uIntensity.value = atmoAmt;
+        atmosphere.dustMat.uniforms.uViewportH.value = Math.max(240.0, canvas.height || 720.0);
+        atmosphere.glowMat.uniforms.uTime.value = clipTimeSec;
+        atmosphere.glowMat.uniforms.uIntensity.value = atmoAmt;
+      }
+    }
 
     const showCutout = isDoc && state.cutout.enabled;
     if (cutoutMesh && shadowMesh) {
@@ -5386,12 +6853,19 @@ async function boot() {
         fgMat.uniforms.uGrainAmount.value = mainMat.uniforms.uGrainAmount.value;
         fgMat.uniforms.uGrainSize.value = mainMat.uniforms.uGrainSize.value;
         fgMat.uniforms.uVignetteAmount.value = mainMat.uniforms.uVignetteAmount.value;
+        fgMat.uniforms.uLookPreset.value = lookIdx;
         fgMat.uniforms.uTime.value = mainMat.uniforms.uTime.value;
+        fgMat.uniforms.uCompareEnabled.value = compareActive ? 1.0 : 0.0;
+        fgMat.uniforms.uCompareMode.value = cmpModeIdx;
+        fgMat.uniforms.uCompareProgress.value = cmpProg;
+        fgMat.uniforms.uCompareSoftness.value = cmpSoft;
+        fgMat.uniforms.uCompareDivider.value = cmpDiv;
       }
     }
-    timeReadout.textContent = `${(progress * state.duration).toFixed(1)} / ${state.duration.toFixed(1)} s`;
+    timeReadout.textContent = `${(progress * state.duration).toFixed(1)} s`;
     updateCutoutOverlay();
     renderer.render(scene, camera);
+    if (!isExporting) renderCaptionPreview(progress);
   }
 
   function animate(ts) {

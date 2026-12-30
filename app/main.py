@@ -2,6 +2,7 @@
 
 Endpunkte:
   GET  /api/hardware                          -> aufgelöstes Hardware-Profil
+  GET  /api/about                             -> App-Info, Profil & Drittanbieter-Lizenzen
   GET  /api/projects                            -> Projektliste
   POST /api/projects                              -> Bild-Upload, legt Projekt an
   GET  /api/projects/{project_id}                 -> project.json lesen
@@ -33,9 +34,11 @@ import re
 import secrets
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from dataclasses import asdict
 from io import BytesIO
 from datetime import datetime, timezone
@@ -45,6 +48,7 @@ from typing import Any
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from app.hardware import REPO_ROOT, ResolvedProfile, resolve_profile
@@ -61,8 +65,9 @@ _FILENAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _MASK_CANDIDATE_RE = re.compile(r"^mask_\d+\.png$")
 # Export-IDs stammen aus secrets.token_hex(12) -> nur Hex, 16..32 Zeichen.
 _EXPORT_ID_RE = re.compile(r"^[a-f0-9]{16,32}$")
-# Nur fertige Export-Videos (.mp4/.mov), kein Pfad/Traversal zulässig.
-_EXPORT_FILE_RE = re.compile(r"^[a-zA-Z0-9._-]+\.(mp4|mov)$")
+# Fertige Export-Videos (.mp4/.mov) sowie zugehörige Thumbnails (.jpg/.png), kein Traversal.
+_EXPORT_FILE_RE = re.compile(r"^[a-zA-Z0-9._-]+\.(mp4|mov|jpg|png)$")
+_FORMAT_TAG_RE = re.compile(r"^[a-zA-Z0-9_-]{1,16}$")
 
 # PIL-Format -> Dateiendung für das unveränderte Original.
 _EXT_BY_FORMAT = {
@@ -406,6 +411,61 @@ def get_hardware() -> dict[str, Any]:
     return asdict(PROFILE)
 
 
+_LICENSES_PATH: Path = REPO_ROOT / "config" / "licenses.json"
+
+
+def _load_licenses_config() -> dict[str, Any]:
+    """Lädt config/licenses.json offline (mit sauberem Fallback bei fehlender Datei)."""
+    if not _LICENSES_PATH.is_file():
+        return {"schema_version": 1, "updated": "", "notes": [], "categories": []}
+    try:
+        data = json.loads(_LICENSES_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"schema_version": 1, "updated": "", "notes": [], "categories": []}
+
+
+@app.get("/api/about")
+def get_about() -> dict[str, Any]:
+    """App-Informationen, aktives Hardware-Profil und Offline-Lizenzverzeichnis."""
+    lic = _load_licenses_config()
+    sys_info = PROFILE.system if isinstance(PROFILE.system, dict) else {}
+    gpus_raw = sys_info.get("gpus") if isinstance(sys_info.get("gpus"), list) else []
+    gpus = [
+        {
+            "name": g.get("name", ""),
+            "vram_gib": g.get("vram_gib"),
+        }
+        for g in gpus_raw
+        if isinstance(g, dict)
+    ]
+    return {
+        "app": {
+            "name": app.title,
+            "version": app.version,
+            "offline": True,
+            "license_doc": "THIRD_PARTY_LICENSES.md",
+            "updated": lic.get("updated", ""),
+        },
+        "hardware": {
+            "profile_name": PROFILE.profile_name,
+            "execution_mode": PROFILE.execution_mode,
+            "dtype": PROFILE.dtype,
+            "interactive_device": PROFILE.interactive_device,
+            "batch_device": PROFILE.batch_device,
+            "selected_encoder": PROFILE.selected_encoder,
+            "available_encoders": list(PROFILE.available_encoders),
+            "hf_offline": bool(PROFILE.hf_offline),
+            "ram_gib": sys_info.get("ram_gib"),
+            "gpus": gpus,
+        },
+        "notes": lic.get("notes", []),
+        "categories": lic.get("categories", []),
+    }
+
+
 @app.get("/api/projects")
 def list_projects() -> list[dict[str, Any]]:
     """Alle Unterordner von projects_dir mit project.json auflisten."""
@@ -597,6 +657,190 @@ def delete_project(project_id: str) -> dict[str, Any]:
     return {"id": project_id, "deleted": True}
 
 
+_MAX_BUNDLE_UPLOAD_BYTES = 512 * 1024 * 1024      # 512 MB komprimiertes ZIP
+_MAX_BUNDLE_UNZIPPED_BYTES = 768 * 1024 * 1024    # 768 MB entpackt (Zip-Bomb-Schutz)
+_MAX_BUNDLE_FILES = 200
+
+
+@app.get("/api/projects/{project_id}/bundle")
+def export_project_bundle(project_id: str) -> FileResponse:
+    """Kompletten Projektordner (relative Pfade unverändert) als .zip-Paket ausliefern."""
+    project_dir = _project_dir(project_id)
+    meta = _read_project_json(project_dir)
+
+    raw_name = str(meta.get("name") or project_id).strip()
+    safe_slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", raw_name).strip("._-")[:48] or project_id
+    download_name = f"{safe_slug}_{project_id}.zip"
+
+    fd, tmp_name = tempfile.mkstemp(prefix=f"bundle_{project_id}_", suffix=".zip")
+    os.close(fd)
+    tmp_zip = Path(tmp_name)
+    try:
+        with _project_lock(project_id):
+            with zipfile.ZipFile(tmp_zip, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+                for entry in sorted(project_dir.iterdir(), key=lambda p: p.name):
+                    # Nur flache reguläre Projektdateien einpacken (keine _export_*-Ordner, keine Symlinks/Temp-Dateien)
+                    if entry.is_symlink() or not entry.is_file():
+                        continue
+                    if entry.name.startswith(".") or entry.name.endswith(".tmp"):
+                        continue
+                    if not _FILENAME_RE.match(entry.name):
+                        continue
+                    zf.write(entry, arcname=entry.name)
+    except Exception:
+        tmp_zip.unlink(missing_ok=True)
+        raise
+
+    return FileResponse(
+        tmp_zip,
+        media_type="application/zip",
+        filename=download_name,
+        background=BackgroundTask(tmp_zip.unlink, missing_ok=True),
+    )
+
+
+@app.post("/api/projects/import", status_code=201)
+async def import_project_bundle(
+    file: UploadFile = File(...),
+    name: str | None = Form(default=None),
+) -> dict[str, Any]:
+    """Projekt-Paket (.zip) sicher entpacken (Zip-Slip- & Größen-Schutz) und lokal anlegen."""
+    PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    fd, tmp_zip_name = tempfile.mkstemp(prefix="import_bundle_", suffix=".zip")
+    os.close(fd)
+    tmp_zip = Path(tmp_zip_name)
+    staging_dir: Path | None = None
+
+    try:
+        # 1) Stream-Upload mit Größenlimit
+        written = 0
+        with tmp_zip.open("wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > _MAX_BUNDLE_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Projekt-Paket überschreitet das Größenlimit (512 MB).")
+                out.write(chunk)
+        if written < 22:
+            raise HTTPException(status_code=400, detail="Datei ist leer oder kein gültiges ZIP-Archiv.")
+
+        if not zipfile.is_zipfile(tmp_zip):
+            raise HTTPException(status_code=400, detail="Datei ist kein gültiges ZIP-Archiv.")
+
+        new_id = _new_project_id()
+        staging_dir = PROJECTS_DIR / f".import_{new_id}_{secrets.token_hex(4)}"
+        staging_dir.mkdir(parents=True, exist_ok=False)
+
+        total_unpacked = 0
+        extracted_files = 0
+        has_project_json = False
+
+        with zipfile.ZipFile(tmp_zip, mode="r") as zf:
+            infos = [info for info in zf.infolist() if not info.is_dir()]
+            if not infos:
+                raise HTTPException(status_code=400, detail="ZIP-Archiv enthält keine Dateien.")
+            if len(infos) > _MAX_BUNDLE_FILES:
+                raise HTTPException(status_code=400, detail=f"ZIP-Archiv enthält zu viele Dateien (max. {_MAX_BUNDLE_FILES}).")
+
+            # Optionalen gemeinsamen Top-Level-Ordner erkennen (z. B. beim manuellen Zippen)
+            normalized_parts: list[tuple[zipfile.ZipInfo, list[str]]] = []
+            for info in infos:
+                # Symlinks ablehnen (POSIX S_IFLNK = 0o120000)
+                if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                    raise HTTPException(status_code=400, detail="Symlinks im ZIP-Archiv sind nicht erlaubt.")
+                raw_path = info.filename.replace("\\", "/")
+                if raw_path.startswith("/") or ".." in raw_path.split("/"):
+                    raise HTTPException(status_code=400, detail=f"Unsicherer Pfad im ZIP-Archiv: '{info.filename}'.")
+                parts = [p for p in raw_path.split("/") if p and p != "."]
+                if not parts:
+                    continue
+                normalized_parts.append((info, parts))
+
+            strip_prefix: str | None = None
+            if normalized_parts and all(len(parts) == 2 for _, parts in normalized_parts):
+                roots = {parts[0] for _, parts in normalized_parts}
+                if len(roots) == 1:
+                    strip_prefix = next(iter(roots))
+
+            staging_resolved = staging_dir.resolve()
+            seen_names: set[str] = set()
+
+            for info, parts in normalized_parts:
+                if strip_prefix and len(parts) == 2 and parts[0] == strip_prefix:
+                    rel_parts = parts[1:]
+                else:
+                    rel_parts = parts
+                if len(rel_parts) != 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Unterverzeichnisse im Projekt-Paket sind nicht erlaubt: '{info.filename}'.",
+                    )
+                fname = rel_parts[0]
+                if not _FILENAME_RE.match(fname) or fname in seen_names:
+                    raise HTTPException(status_code=400, detail=f"Unzulässiger oder doppelter Dateiname: '{fname}'.")
+                seen_names.add(fname)
+
+                dest_path = (staging_dir / fname).resolve()
+                if dest_path.parent != staging_resolved:
+                    raise HTTPException(status_code=400, detail="Zip-Slip-Versuch blockiert.")
+
+                with zf.open(info, "r") as src, dest_path.open("wb") as dst:
+                    while True:
+                        buf = src.read(1024 * 1024)
+                        if not buf:
+                            break
+                        total_unpacked += len(buf)
+                        if total_unpacked > _MAX_BUNDLE_UNZIPPED_BYTES:
+                            raise HTTPException(status_code=413, detail="Entpackte Größe überschreitet das Limit (768 MB).")
+                        dst.write(buf)
+                extracted_files += 1
+                if fname == "project.json":
+                    has_project_json = True
+
+        if not has_project_json:
+            raise HTTPException(status_code=400, detail="ZIP-Archiv enthält keine 'project.json'.")
+
+        try:
+            meta = json.loads((staging_dir / "project.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"project.json im Archiv ist ungültig: {exc}") from exc
+        if not isinstance(meta, dict):
+            raise HTTPException(status_code=400, detail="project.json im Archiv muss ein JSON-Objekt sein.")
+
+        # Relative Asset-Pfade validieren (keine Traversal-Pfade in project.json)
+        assets = meta.get("assets")
+        if isinstance(assets, dict):
+            for k, v in list(assets.items()):
+                if isinstance(v, str) and v:
+                    if not _FILENAME_RE.match(v) or ".." in v:
+                        raise HTTPException(status_code=400, detail=f"Ungültiger Asset-Pfad in project.json: '{k}={v}'.")
+
+        meta["id"] = new_id
+        if name and name.strip():
+            meta["name"] = name.strip()[:120]
+        elif not isinstance(meta.get("name"), str) or not meta["name"].strip():
+            meta["name"] = new_id
+        _atomic_write_json(staging_dir / "project.json", meta)
+
+        target_dir = PROJECTS_DIR / new_id
+        staging_dir.rename(target_dir)
+        staging_dir = None
+
+        return {
+            "id": new_id,
+            "name": meta["name"],
+            "files_imported": extracted_files,
+            "project": meta,
+        }
+    finally:
+        tmp_zip.unlink(missing_ok=True)
+        if staging_dir is not None and staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+
 @app.get("/api/projects/{project_id}/files/{filename}")
 def get_project_file(project_id: str, filename: str) -> FileResponse:
     """Projektdatei ausliefern – strikt auf den Projektordner begrenzt."""
@@ -663,6 +907,8 @@ async def project_depth(
 
     # project.json aktualisieren: assets.depth = "depth_16bit.png" (atomar).
     with _project_lock(project_id):
+        (project_dir / "depth_16bit_undo.png").unlink(missing_ok=True)
+        (project_dir / "depth_16bit_orig.png").unlink(missing_ok=True)
         meta = _read_project_json(project_dir)
         assets = meta.get("assets")
         if not isinstance(assets, dict):
@@ -1529,6 +1775,169 @@ def paint_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     return {"mask": "mask.png", "coverage": round(float((out > 127).mean()), 4)}
 
 
+@app.post("/api/projects/{project_id}/depth/paint")
+def paint_depth(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Weicher Korrektur-Pinsel (Näher / Weiter) direkt auf depth_16bit.png (mit Undo-Sicherung)."""
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Ungültiger Payload.")
+    strokes = payload.get("strokes")
+    if not isinstance(strokes, list) or not (1 <= len(strokes) <= 200):
+        raise HTTPException(status_code=400, detail="'strokes' muss eine Liste mit 1..200 Strichen sein.")
+
+    project_dir = _project_dir(project_id)
+    data = _read_project_json(project_dir)
+    assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+
+    depth_name = assets.get("depth") if isinstance(assets.get("depth"), str) and assets.get("depth") else "depth_16bit.png"
+    depth_name = Path(depth_name).name
+    depth_path = project_dir / depth_name
+    if not depth_path.is_file():
+        raise HTTPException(status_code=404, detail="Keine Tiefenkarte vorhanden. Bitte zuerst Tiefe berechnen.")
+
+    import cv2
+    import numpy as np
+
+    depth_raw = cv2.imread(str(depth_path), cv2.IMREAD_UNCHANGED)
+    if depth_raw is None:
+        raise HTTPException(status_code=500, detail="Tiefenkarte konnte nicht gelesen werden.")
+    if depth_raw.ndim == 3:
+        depth_raw = depth_raw[:, :, 0]
+    dh, dw = depth_raw.shape[:2]
+
+    if depth_raw.dtype == np.uint16:
+        depth_f = depth_raw.astype(np.float32) / 65535.0
+    else:
+        depth_f = depth_raw.astype(np.float32) / 255.0
+
+    # Koordinaten kommen in work.png-Pixeln -> bei abweichender Tiefenauflösung sauber skalieren.
+    ref_w, ref_h = dw, dh
+    work_name = assets.get("work") if isinstance(assets.get("work"), str) and assets.get("work") else "work.png"
+    work_path = project_dir / Path(work_name).name
+    if work_path.is_file():
+        ref_img = cv2.imread(str(work_path), cv2.IMREAD_GRAYSCALE)
+        if ref_img is not None and ref_img.shape[0] > 0 and ref_img.shape[1] > 0:
+            ref_h, ref_w = ref_img.shape[:2]
+    sx = dw / float(max(1, ref_w))
+    sy = dh / float(max(1, ref_h))
+    sr = 0.5 * (sx + sy)
+
+    for stroke in strokes:
+        if not isinstance(stroke, dict):
+            raise HTTPException(status_code=400, detail="Jeder Strich muss ein Objekt sein.")
+        mode = stroke.get("mode", "near")
+        if mode not in ("near", "far"):
+            raise HTTPException(status_code=400, detail="mode muss 'near' oder 'far' sein.")
+        radius_raw = stroke.get("radius", 48)
+        if isinstance(radius_raw, bool) or not isinstance(radius_raw, (int, float)):
+            raise HTTPException(status_code=400, detail="radius muss eine Zahl sein.")
+        radius_work = max(2.0, min(300.0, float(radius_raw)))
+        strength_raw = stroke.get("strength", 0.18)
+        if isinstance(strength_raw, bool) or not isinstance(strength_raw, (int, float)):
+            raise HTTPException(status_code=400, detail="strength muss eine Zahl sein.")
+        strength = max(0.01, min(1.0, float(strength_raw)))
+        pts_raw = stroke.get("points")
+        if not isinstance(pts_raw, list) or not (1 <= len(pts_raw) <= 5000):
+            raise HTTPException(status_code=400, detail="points muss 1..5000 Koordinaten enthalten.")
+
+        pts: list[tuple[int, int]] = []
+        for p in pts_raw:
+            if not isinstance(p, (list, tuple)) or len(p) != 2:
+                raise HTTPException(status_code=400, detail="Jeder Punkt muss [x, y] sein.")
+            x, y = p[0], p[1]
+            if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                raise HTTPException(status_code=400, detail="Koordinaten müssen Zahlen sein.")
+            px = max(0, min(dw - 1, int(round(float(x) * sx))))
+            py = max(0, min(dh - 1, int(round(float(y) * sy))))
+            pts.append((px, py))
+
+        r_scaled = max(1.0, radius_work * sr)
+        core_r = max(1, int(round(r_scaled * 0.55)))
+        stroke_mask = np.zeros((dh, dw), dtype=np.float32)
+        if len(pts) == 1:
+            cv2.circle(stroke_mask, pts[0], core_r, 1.0, thickness=-1, lineType=cv2.LINE_AA)
+        else:
+            for i in range(len(pts) - 1):
+                cv2.line(stroke_mask, pts[i], pts[i + 1], 1.0, thickness=core_r * 2, lineType=cv2.LINE_AA)
+            cv2.circle(stroke_mask, pts[0], core_r, 1.0, thickness=-1, lineType=cv2.LINE_AA)
+            cv2.circle(stroke_mask, pts[-1], core_r, 1.0, thickness=-1, lineType=cv2.LINE_AA)
+
+        sigma = max(1.0, r_scaled * 0.42)
+        stroke_mask = cv2.GaussianBlur(stroke_mask, (0, 0), sigmaX=sigma, sigmaY=sigma)
+        max_val = float(stroke_mask.max())
+        if max_val > 1e-6:
+            stroke_mask = np.clip(stroke_mask / max_val, 0.0, 1.0)
+
+        if mode == "near":
+            depth_f = np.clip(depth_f + stroke_mask * strength, 0.0, 1.0)
+        else:
+            depth_f = np.clip(depth_f - stroke_mask * strength, 0.0, 1.0)
+
+    out_u16 = np.round(np.clip(depth_f, 0.0, 1.0) * 65535.0).astype(np.uint16)
+    ok, encoded = cv2.imencode(".png", out_u16)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Tiefenkarte konnte nicht als 16-Bit-PNG kodiert werden.")
+    png_bytes = encoded.tobytes()
+
+    target_path = project_dir / "depth_16bit.png"
+    undo_path = project_dir / "depth_16bit_undo.png"
+    orig_path = project_dir / "depth_16bit_orig.png"
+    with _project_lock(project_id):
+        prev_bytes = depth_path.read_bytes()
+        if not orig_path.is_file():
+            _atomic_write_bytes(orig_path, prev_bytes)
+        _atomic_write_bytes(undo_path, prev_bytes)
+        _atomic_write_bytes(target_path, png_bytes)
+        meta = _read_project_json(project_dir)
+        meta_assets = meta.get("assets") if isinstance(meta.get("assets"), dict) else {}
+        if meta_assets.get("depth") != "depth_16bit.png":
+            meta_assets["depth"] = "depth_16bit.png"
+            meta["assets"] = meta_assets
+            _atomic_write_json(project_dir / "project.json", meta)
+
+    return {
+        "depth": "depth_16bit.png",
+        "can_undo": True,
+        "has_orig": True,
+        "mean": round(float(depth_f.mean()), 4),
+    }
+
+
+@app.post("/api/projects/{project_id}/depth/undo")
+def undo_depth_paint(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """Letzten Tiefen-Pinselstrich rückgängig machen oder auf Original-Tiefe zurücksetzen."""
+    project_dir = _project_dir(project_id)
+    reset = bool(isinstance(payload, dict) and payload.get("reset"))
+    undo_path = project_dir / "depth_16bit_undo.png"
+    orig_path = project_dir / "depth_16bit_orig.png"
+    target_path = project_dir / "depth_16bit.png"
+
+    source_path = orig_path if reset else undo_path
+    if not source_path.is_file():
+        msg = "Keine Original-Tiefenkarte zum Zurücksetzen vorhanden." if reset else "Kein Tiefen-Schritt zum Rückgängigmachen vorhanden."
+        raise HTTPException(status_code=404, detail=msg)
+
+    with _project_lock(project_id):
+        restored_bytes = source_path.read_bytes()
+        _atomic_write_bytes(target_path, restored_bytes)
+        undo_path.unlink(missing_ok=True)
+        meta = _read_project_json(project_dir)
+        meta_assets = meta.get("assets") if isinstance(meta.get("assets"), dict) else {}
+        if meta_assets.get("depth") != "depth_16bit.png":
+            meta_assets["depth"] = "depth_16bit.png"
+            meta["assets"] = meta_assets
+            _atomic_write_json(project_dir / "project.json", meta)
+
+    return {
+        "depth": "depth_16bit.png",
+        "can_undo": False,
+        "has_orig": orig_path.is_file(),
+        "restored": "orig" if reset else "undo",
+    }
+
+
 @app.post("/api/projects/{project_id}/mask/invert")
 def invert_mask(project_id: str) -> dict[str, Any]:
     """Aktive Maske umkehren (Hintergrund <-> Motiv)."""
@@ -1948,6 +2357,89 @@ async def project_handwriting(
     return result
 
 
+@app.post("/api/projects/{project_id}/compare")
+async def project_compare_upload(
+    project_id: str,
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Zweites Vergleichsbild („Damals & Heute“) als compare.png speichern."""
+    project_dir = _project_dir(project_id)
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Keine Datei übermittelt.")
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > _MAX_UPLOAD_BYTES:
+            limit_mb = _MAX_UPLOAD_BYTES // (1024 * 1024)
+            raise HTTPException(
+                status_code=413,
+                detail=f"Datei zu groß (Limit: {limit_mb} MB).",
+            )
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    if not raw:
+        raise HTTPException(status_code=400, detail="Leere Datei.")
+
+    try:
+        probe = Image.open(BytesIO(raw))
+        probe.verify()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Kein gültiges Bild: {exc}") from exc
+
+    try:
+        img = Image.open(BytesIO(raw))
+        img = ImageOps.exif_transpose(img)
+        out = _fit_longest_edge(img, PROFILE.max_stage_px)
+        buf = BytesIO()
+        out.save(buf, format="PNG")
+        _atomic_write_bytes(project_dir / "compare.png", buf.getvalue())
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Bild konnte nicht verarbeitet werden: {exc}") from exc
+
+    with _project_lock(project_id):
+        meta = _read_project_json(project_dir)
+        cur_assets = meta.get("assets")
+        if not isinstance(cur_assets, dict):
+            cur_assets = {}
+        cur_assets["compare"] = "compare.png"
+        meta["assets"] = cur_assets
+        _atomic_write_json(project_dir / "project.json", meta)
+
+    return {
+        "id": project_id,
+        "asset": "compare.png",
+        "width": out.width,
+        "height": out.height,
+        "project": meta,
+    }
+
+
+@app.delete("/api/projects/{project_id}/compare")
+def project_compare_delete(project_id: str) -> dict[str, Any]:
+    """Vergleichsbild (compare.png) aus dem Projekt entfernen."""
+    project_dir = _project_dir(project_id)
+    (project_dir / "compare.png").unlink(missing_ok=True)
+
+    with _project_lock(project_id):
+        meta = _read_project_json(project_dir)
+        cur_assets = meta.get("assets")
+        if isinstance(cur_assets, dict):
+            cur_assets["compare"] = None
+            meta["assets"] = cur_assets
+        cmp_cfg = meta.get("compare")
+        if isinstance(cmp_cfg, dict):
+            cmp_cfg["enabled"] = False
+            meta["compare"] = cmp_cfg
+        _atomic_write_json(project_dir / "project.json", meta)
+
+    return {"id": project_id, "removed": True, "project": meta}
+
+
 @app.post("/api/projects/{project_id}/export-selftest")
 async def project_export_selftest(project_id: str) -> dict[str, Any]:
     """Aktiven Video-Encoder kurz testen (5 synthetische Frames -> mp4).
@@ -2111,6 +2603,28 @@ async def export_start(
     loop_hold_sec = float(loop_hold_sec)
     loop_fade_sec = float(loop_fade_sec)
 
+    # --- Optionaler Format-Tag & Thumbnail-Optionen (Abwärtskompatibel) ----
+    format_tag_raw = body.get("format_tag")
+    format_tag = ""
+    if format_tag_raw is not None:
+        ft = str(format_tag_raw).strip()
+        if ft:
+            if not _FORMAT_TAG_RE.match(ft):
+                raise HTTPException(status_code=400, detail="format_tag darf nur Buchstaben, Ziffern, _ oder - enthalten (max. 16).")
+            format_tag = ft
+
+    thumb_fmt_raw = body.get("thumbnail_format", "none")
+    thumb_fmt = str(thumb_fmt_raw or "none").lower().strip()
+    if thumb_fmt not in ("none", "jpg", "png"):
+        raise HTTPException(status_code=400, detail="thumbnail_format muss 'none', 'jpg' oder 'png' sein.")
+
+    thumb_idx_raw = body.get("thumbnail_index")
+    thumb_idx: int | None = None
+    if thumb_idx_raw is not None:
+        if isinstance(thumb_idx_raw, bool) or not isinstance(thumb_idx_raw, int) or thumb_idx_raw < 0 or thumb_idx_raw > 10000:
+            raise HTTPException(status_code=400, detail="thumbnail_index muss eine ganze Zahl in 0..10000 sein.")
+        thumb_idx = thumb_idx_raw
+
     # --- Encoder nur aus den im Profil verfügbaren Werten -------------------
     available = list(PROFILE.available_encoders or [])
     encoder_req = body.get("encoder")
@@ -2159,6 +2673,9 @@ async def export_start(
         "loop_count": loop_count,
         "loop_hold_sec": loop_hold_sec,
         "loop_fade_sec": loop_fade_sec,
+        "format_tag": format_tag,
+        "thumbnail_format": thumb_fmt,
+        "thumbnail_index": thumb_idx,
     }
     _atomic_write_json(export_dir / "meta.json", meta)
 
@@ -2267,6 +2784,10 @@ async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     ext = ".mov" if encoder == "prores_ks" else ".mp4"
+    # Optionaler Format-Tag (z. B. 16x9, 9x16) für Multi-Format-Exports.
+    raw_tag = meta.get("format_tag")
+    format_tag = raw_tag if isinstance(raw_tag, str) and _FORMAT_TAG_RE.match(raw_tag) else ""
+    tag_suffix = f"_{format_tag}" if format_tag else ""
     # Bei Loops einen kurzen Suffix anhängen (ohne die Bereinigung zu umgehen:
     # Suffix besteht nur aus zulässigen Datei-Zeichen).
     loop_suffix = ""
@@ -2274,7 +2795,13 @@ async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
         loop_suffix = f"_{loop_mode}"
         if loop_count > 1:
             loop_suffix += f"_{loop_count}x"
-    output_path = EXPORTS_DIR / f"{project_id}_{timestamp}_{export_id[:6]}{loop_suffix}{ext}"
+    stem = f"{project_id}_{timestamp}{tag_suffix}_{export_id[:6]}{loop_suffix}"
+    output_path = EXPORTS_DIR / f"{stem}{ext}"
+
+    thumb_fmt = str(meta.get("thumbnail_format") or "none").lower().strip()
+    if thumb_fmt not in ("none", "jpg", "png"):
+        thumb_fmt = "none"
+    thumb_idx_meta = meta.get("thumbnail_index")
 
     try:
         # encode_frame_dir ist blockierend (ffmpeg-Subprozess) -> Thread abseits
@@ -2293,7 +2820,33 @@ async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
         )
         out_file = Path(result["output_path"])
         size_bytes = out_file.stat().st_size if out_file.is_file() else 0
-        return {
+
+        # Optionales Standbild/Thumbnail neben dem Video in EXPORTS_DIR ablegen.
+        thumb_filename: str | None = None
+        thumb_url: str | None = None
+        if thumb_fmt in ("jpg", "png"):
+            frame_files = sorted(p for p in frames_dir.iterdir() if p.is_file() and p.suffix.lower() == ".png")
+            if frame_files:
+                if isinstance(thumb_idx_meta, int) and not isinstance(thumb_idx_meta, bool):
+                    chosen_idx = max(0, min(len(frame_files) - 1, thumb_idx_meta))
+                else:
+                    chosen_idx = len(frame_files) // 2
+                src_frame = frame_files[chosen_idx]
+                thumb_path = EXPORTS_DIR / f"{out_file.stem}_thumb.{thumb_fmt}"
+                if thumb_fmt == "png":
+                    _atomic_write_bytes(thumb_path, src_frame.read_bytes())
+                else:
+                    import cv2
+                    img = cv2.imread(str(src_frame), cv2.IMREAD_COLOR)
+                    if img is not None:
+                        ok_jpg, enc_jpg = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                        if ok_jpg:
+                            _atomic_write_bytes(thumb_path, enc_jpg.tobytes())
+                if thumb_path.is_file():
+                    thumb_filename = thumb_path.name
+                    thumb_url = f"/api/exports/{thumb_path.name}"
+
+        resp: dict[str, Any] = {
             "filename": out_file.name,
             "download_url": f"/api/exports/{out_file.name}",
             "encoder_used": result["encoder_used"],
@@ -2304,6 +2857,10 @@ async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
             "loop_count": loop_count,
             "duration_sec": round(result["frames"] / fps, 2) if fps > 0 else None,
         }
+        if thumb_filename and thumb_url:
+            resp["thumbnail_filename"] = thumb_filename
+            resp["thumbnail_url"] = thumb_url
+        return resp
     except (RuntimeError, FileNotFoundError, OSError) as exc:
         raise HTTPException(status_code=500, detail=f"Export fehlgeschlagen: {exc}") from exc
     finally:
@@ -2342,6 +2899,7 @@ def list_exports() -> list[dict[str, Any]]:
                 {
                     "filename": path.name,
                     "download_url": f"/api/exports/{path.name}",
+                    "kind": "image" if path.suffix.lower() in (".jpg", ".png") else "video",
                     "size_bytes": st.st_size,
                     "modified": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(
                         timespec="seconds"
