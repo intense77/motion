@@ -229,7 +229,19 @@ const MAIN_VERT = `
                * smoothstep(0.0, g, 1.0 - uv.x)
                * smoothstep(0.0, g, uv.y)
                * smoothstep(0.0, g, 1.0 - uv.y);
-    float depth = texture2D(uDepthMap, uv).r;
+    // Sanftes Vertex-Depth-Smoothing auf der Hintergrund-Ebene: verhindert
+    // steile Tiefen-Klippen an entfernten Türmen, Kaminen & Dachkanten gegen den Himmel.
+    float sr = (uLayerSplit > 0.5) ? 0.009 : 0.0045;
+    float depth = texture2D(uDepthMap, uv).r * 0.24;
+    depth += texture2D(uDepthMap, clamp(uv + vec2( sr,  0.0), 0.0, 1.0)).r * 0.11;
+    depth += texture2D(uDepthMap, clamp(uv + vec2(-sr,  0.0), 0.0, 1.0)).r * 0.11;
+    depth += texture2D(uDepthMap, clamp(uv + vec2(0.0,   sr), 0.0, 1.0)).r * 0.11;
+    depth += texture2D(uDepthMap, clamp(uv + vec2(0.0,  -sr), 0.0, 1.0)).r * 0.11;
+    depth += texture2D(uDepthMap, clamp(uv + vec2( sr,   sr), 0.0, 1.0)).r * 0.08;
+    depth += texture2D(uDepthMap, clamp(uv + vec2(-sr,   sr), 0.0, 1.0)).r * 0.08;
+    depth += texture2D(uDepthMap, clamp(uv + vec2( sr,  -sr), 0.0, 1.0)).r * 0.08;
+    depth += texture2D(uDepthMap, clamp(uv + vec2(-sr,  -sr), 0.0, 1.0)).r * 0.08;
+
     float d = clamp(depth, 0.0, 1.0);
     float curved = (0.25 * d) / (0.25 + (1.0 - d));
     depth = mix(d, curved, clamp(uDepthCurve, 0.0, 1.0));
@@ -240,8 +252,12 @@ const MAIN_VERT = `
       }
       depth = mix(depth, clamp(uBgFillDepth, 0.0, 1.0), bgMask);
     }
+    // Bei aktiver Ebenen-Trennung trägt die Trennung (Vorder-/Mittel-/Hintergrund)
+    // den Hauptteil des 3D-Effekts -> Hintergrund-Verformung sanft dämpfen,
+    // damit entfernte Kirchtürme & Architektur gerade bleiben.
+    float bgScale = (uLayerSplit > 0.5) ? 0.62 : 1.0;
     vec3 displaced = position;
-    displaced.z += (depth - 0.5) * uParallaxStrength * uIsParallax * edge;
+    displaced.z += (depth - 0.5) * uParallaxStrength * bgScale * uIsParallax * edge;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
   }
 `;
@@ -255,12 +271,17 @@ const FG_VERT = `
   uniform float uEdgeGuard;
   uniform float uDepthCurve;
   uniform float uFgLift;
+  uniform float uLayerDepthFloor;
   varying vec2 vUv;
 
-  float sampleDepthCurved(vec2 p) {
-    float d = clamp(texture2D(uDepthMap, clamp(p, 0.0, 1.0)).r, 0.0, 1.0);
+  float curveDepth(float raw) {
+    float d = clamp(raw, 0.0, 1.0);
     float curved = (0.25 * d) / (0.25 + (1.0 - d));
     return mix(d, curved, clamp(uDepthCurve, 0.0, 1.0));
+  }
+
+  float sampleDepthCurved(vec2 p) {
+    return curveDepth(texture2D(uDepthMap, clamp(p, 0.0, 1.0)).r);
   }
 
   void main() {
@@ -315,6 +336,12 @@ const FG_VERT = `
       if (found > 0.5) {
         depth = max(depth, bestDepth);
       }
+    }
+
+    // Dünne Objekt-Spitzen (z. B. Turmspitzen, Masten, Antennen) nicht in den
+    // fernen Himmel abreißen lassen: Tiefe an die zusammenhängende Ebenen-Tiefe binden.
+    if (uLayerDepthFloor > 0.001) {
+      depth = max(depth, curveDepth(uLayerDepthFloor));
     }
 
     vec3 displaced = position;
@@ -675,14 +702,43 @@ ${COMPARE_GLSL}
     // Subtiler 3D-Licht-Sweep aus der Tiefenkarte (Normal-Map-Relief, 14.3)
     if (uRelightAmount > 0.001) {
       vec2 nStep = vec2(0.003 / max(uAspect, 0.25), 0.003);
+      float relightMask = 1.0;
+      if (uLayerSplit > 0.5) {
+        // Im aufgefüllten Bereich hinter freigestellten Motiven Relief-Licht ausblenden,
+        // damit die alte Tiefen-Silhouette keinen Geister-Umriss in den Himmel prägt.
+        vec2 mStep = nStep * 3.5;
+        float mMax = max(
+          texture2D(uMaskMap, vUv).r,
+          max(
+            max(texture2D(uMaskMap, clamp(vUv + vec2( mStep.x, 0.0), 0.0, 1.0)).r,
+                texture2D(uMaskMap, clamp(vUv - vec2( mStep.x, 0.0), 0.0, 1.0)).r),
+            max(texture2D(uMaskMap, clamp(vUv + vec2(0.0,  mStep.y), 0.0, 1.0)).r,
+                texture2D(uMaskMap, clamp(vUv - vec2(0.0,  mStep.y), 0.0, 1.0)).r)
+          )
+        );
+        if (uHasMidLayer > 0.5) {
+          float mmMax = max(
+            texture2D(uMidMaskMap, vUv).r,
+            max(
+              max(texture2D(uMidMaskMap, clamp(vUv + vec2( mStep.x, 0.0), 0.0, 1.0)).r,
+                  texture2D(uMidMaskMap, clamp(vUv - vec2( mStep.x, 0.0), 0.0, 1.0)).r),
+              max(texture2D(uMidMaskMap, clamp(vUv + vec2(0.0,  mStep.y), 0.0, 1.0)).r,
+                  texture2D(uMidMaskMap, clamp(vUv - vec2(0.0,  mStep.y), 0.0, 1.0)).r)
+            )
+          );
+          mMax = max(mMax, mmMax);
+        }
+        relightMask = 1.0 - smoothstep(0.02, 0.30, mMax);
+      }
       float dL = texture2D(uDepthMap, clamp(vUv - vec2(nStep.x, 0.0), 0.0, 1.0)).r;
       float dR = texture2D(uDepthMap, clamp(vUv + vec2(nStep.x, 0.0), 0.0, 1.0)).r;
       float dD = texture2D(uDepthMap, clamp(vUv - vec2(0.0, nStep.y), 0.0, 1.0)).r;
       float dU = texture2D(uDepthMap, clamp(vUv + vec2(0.0, nStep.y), 0.0, 1.0)).r;
       vec3 norm = normalize(vec3((dL - dR) * 3.2, (dD - dU) * 3.2, 0.55));
       float ndotl = clamp(dot(norm, normalize(uLightDir)), 0.0, 1.0);
-      float diff = 1.0 + (ndotl - 0.52) * 0.42 * uRelightAmount;
-      float sheen = pow(ndotl, 6.0) * 0.09 * uRelightAmount;
+      float effRelight = uRelightAmount * relightMask;
+      float diff = 1.0 + (ndotl - 0.52) * 0.42 * effRelight;
+      float sheen = pow(ndotl, 6.0) * 0.09 * effRelight;
       col = col * diff + vec3(1.0, 0.96, 0.88) * sheen;
     }
 
@@ -1362,6 +1418,7 @@ async function boot() {
       uEdgeGuard: { value: state.effects.edgeGuard },
       uDepthCurve: { value: state.effects.depthCurve },
       uFgLift: { value: state.effects.fgLift },
+      uLayerDepthFloor: { value: 0.0 },
       uGrainAmount: { value: state.effects.grainAmount },
       uGrainSize: { value: 1.5 },
       uVignetteAmount: { value: state.effects.vignetteAmount },
@@ -1398,6 +1455,7 @@ async function boot() {
       uEdgeGuard: { value: state.effects.edgeGuard },
       uDepthCurve: { value: state.effects.depthCurve },
       uFgLift: { value: state.effects.fgLift * 0.45 },
+      uLayerDepthFloor: { value: 0.0 },
       uGrainAmount: { value: state.effects.grainAmount },
       uGrainSize: { value: 1.5 },
       uVignetteAmount: { value: state.effects.vignetteAmount },
@@ -1557,6 +1615,44 @@ async function boot() {
   }
   const atmosphere = createAtmosphereGroup();
 
+  function computeLayerDepthFloor(depTex, mskTex) {
+    if (!depTex || !mskTex || !depTex.image || !mskTex.image) return 0.0;
+    try {
+      const sz = 128;
+      const dc = document.createElement('canvas');
+      dc.width = sz;
+      dc.height = sz;
+      const dctx = dc.getContext('2d');
+      dctx.drawImage(depTex.image, 0, 0, sz, sz);
+      const dData = dctx.getImageData(0, 0, sz, sz).data;
+
+      const mc = document.createElement('canvas');
+      mc.width = sz;
+      mc.height = sz;
+      const mctx = mc.getContext('2d');
+      mctx.drawImage(mskTex.image, 0, 0, sz, sz);
+      const mData = mctx.getImageData(0, 0, sz, sz).data;
+
+      const samples = [];
+      for (let i = 0; i < sz * sz; i++) {
+        if (mData[i * 4] >= 128) {
+          samples.push(dData[i * 4] / 255.0);
+        }
+      }
+      if (samples.length < 8) return 0.0;
+      samples.sort((a, b) => a - b);
+      const median = samples[Math.floor(samples.length * 0.50)];
+      return Math.max(0.0, median - 0.06);
+    } catch (_) {
+      return 0.0;
+    }
+  }
+
+  function updateLayerDepthFloors() {
+    fgMat.uniforms.uLayerDepthFloor.value = computeLayerDepthFloor(depthTex, maskTex);
+    midMat.uniforms.uLayerDepthFloor.value = computeLayerDepthFloor(depthTex, midMaskTex);
+  }
+
   function setMaskTexture(newTex) {
     if (maskTex && maskTex !== newTex) maskTex.dispose();
     maskTex = newTex || null;
@@ -1568,6 +1664,7 @@ async function boot() {
     selState.inpaintPreviewKey = '';
     mainMat.uniforms.uMaskMap.value = maskTex;
     fgMat.uniforms.uMaskMap.value = maskTex;
+    updateLayerDepthFloors();
   }
 
   function setBgCleanTexture(newTex) {
@@ -1580,6 +1677,7 @@ async function boot() {
     midMaskTex = newTex || null;
     mainMat.uniforms.uMidMaskMap.value = midMaskTex;
     midMat.uniforms.uMaskMap.value = midMaskTex;
+    updateLayerDepthFloors();
   }
 
   function setMidCleanTexture(newTex) {
@@ -2077,6 +2175,7 @@ ${LOOK_PRESET_GLSL}
       if (depthTex) depthTex.dispose();
       depthTex = newDepthTex;
       mainMat.uniforms.uDepthMap.value = depthTex;
+      updateLayerDepthFloors();
     }
   }
 
