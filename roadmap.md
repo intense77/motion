@@ -528,6 +528,44 @@ Ziel: Hohe Stückzahlen und zweisprachige Ausstellungs-Workflows im Museums- und
 - **Betroffene Dateien:** `locales/` (neu), `web/index.html`, `web/app.js`
 - **Verifikation:** Zweisprachiger Export erzeugt beide Sprachversionen sauber benannt in `exports/`.
 
+---
+
+## ⬜ Phase 17: „Wow“-Features für Museen, Archive & TV-Doku-Look (Priorität: Optional / v2.0)
+
+Ziel: Alleinstellungsmerkmale für Ausstellungen, Archive und Dokumentarfilme schaffen – originalgetreu, offline und ohne KI-Halluzinationen.
+
+### ⬜ 17.1 Animierte Glas-Lupe („Archiv-Lupe“)
+- **Maßnahme:**
+  - Non-destruktive, physikalisch anmutende Vergrößerungs-Lupe im Fragment-Shader (subtile Linsen-Brechung, feiner Glas-/Messingrand, weicher Schatten), die entlang `t = 0..1` über gewählte Details (Siegel, Datumszeilen, Karten-Ausschnitte, Gesichter) gleitet.
+  - Kompakte Steuerung (Start-/End-Position, Vergrößerung, Durchmesser, Stil) + Persistenz in `project.json`.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** Lupe gleitet ruckelfrei über hochauflösenden Dokument-Scan in Vorschau und MP4-Export ohne Treppenartefakte.
+
+### ⬜ 17.2 Animierte Karten- & Reiserouten
+- **Maßnahme:**
+  - Im Dokument-Modus 2–10 Wegpunkte direkt auf historischen Karten oder Stadtplänen setzen; animierte historische Route (gestrichelte Tinte/Rotstift, wachsende Linie, Wegpunkt-Marker, optional automatische Kamera-Verfolgung) entlang der Timeline rendern und in `project.json` speichern.
+- **Betroffene Dateien:** `web/vector-paths.js`, `web/app.js`, `web/index.html`
+- **Verifikation:** Route mit 5 Stationen auf historischer Karte animiert synchron im Scrub-Slider und im Export.
+
+### ⬜ 17.3 Multi-Stationen-Tour („Dokument-Erzählung“)
+- **Maßnahme:**
+  - 2–4 nummerierte Fokus-Stationen auf einem einzelnen Dokument, Gemälde oder Gruppenfoto (jeweils mit Rahmen/Zoom, kurzer Verweilzeit und optionalem Stationstext); Kamera gleitet automatisch von Station zu Station mit sanfter Abdunklung des Umfelds.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** 3-Stationen-Tour (Überschrift → Kernsatz → Siegel) läuft fließend in Vorschau, Reload und MP4-Export; 1-Fokus-Altprojekte bleiben voll kompatibel.
+
+### ⬜ 17.4 Interaktiver Kiosk-Export (Offline-HTML5-Touch-Exponat)
+- **Maßnahme:**
+  - 1-Klick-Export eines Projekts als eigenständiges Offline-HTML5-/ZIP-Paket für Museums-Stelen und Tablets: Besuchende schwenken die 3D-Szene in Echtzeit per Touch/Maus, wischen bei *Damals & Heute* oder tippen Fokus-Stationen direkt an – komplett ohne laufendes Backend.
+- **Betroffene Dateien:** `app/main.py`, `web/kiosk-template.html` (neu), `web/app.js`, `web/index.html`
+- **Verifikation:** Exportiertes Kiosk-Paket offline im Browser öffnen -> 3D-Parallax und Touch-Interaktion funktionieren ohne Server.
+
+### ⬜ 17.5 Synchroner Doku-Klang (Offline-Sound-Akzente)
+- **Maßnahme:**
+  - Kleine kuratierte, lizenzfreie Offline-Auswahl subtiler Geräusche (z. B. zartes Federkratzen synchron zu *„Brief entsteht“*, Pergament-Rascheln bei *„Brief faltet sich auf“*, dezenter Raumton für historische Fotos) unter `assets/sounds/` (inkl. Eintrag in `THIRD_PARTY_LICENSES.md`), per 1 Klick über FFmpeg beim MP4-Export eingemischt.
+- **Betroffene Dateien:** `assets/sounds/` (neu), `app/render_export.py`, `app/main.py`, `web/index.html`, `web/app.js`, `THIRD_PARTY_LICENSES.md`, `config/licenses.json`
+- **Verifikation:** Export mit gewähltem Sound-Akzent erzeugt MP4 mit sauber ein-/ausgeblendeter Tonspur und dokumentierter Lizenz.
+
+
 
 
 
