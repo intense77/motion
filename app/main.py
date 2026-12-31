@@ -52,7 +52,12 @@ from starlette.background import BackgroundTask
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from app.hardware import REPO_ROOT, ResolvedProfile, resolve_profile
-from app.render_export import compute_loop_frame_count, encode_frame_dir
+from app.render_export import (
+    SEQUENCE_TRANSITIONS,
+    build_video_sequence,
+    compute_loop_frame_count,
+    encode_frame_dir,
+)
 from app.worker_pool import WarmWorkerPool
 
 # 1) MIME-Typ für .js setzen, BEVOR StaticFiles gemountet wird.
@@ -63,11 +68,46 @@ _ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _FILENAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 # Kandidatenmasken-Dateinamen (mask_0.png, mask_1.png, ...), flach im Projektordner.
 _MASK_CANDIDATE_RE = re.compile(r"^mask_\d+\.png$")
+_MASK_MID_CANDIDATE_RE = re.compile(r"^mask_mid_\d+\.png$")
+
+
+def _layer_spec(layer_raw: Any) -> dict[str, Any]:
+    """Dateinamen- & Asset-Mapping für Freistell-Ebenen ('fg' = Vordergrund, 'mid' = Mittelgrund)."""
+    layer = str(layer_raw or "fg").strip().lower()
+    if layer not in ("fg", "mid"):
+        raise HTTPException(status_code=400, detail="layer muss 'fg' oder 'mid' sein.")
+    if layer == "mid":
+        return {
+            "layer": "mid",
+            "mask_file": "mask_mid.png",
+            "mask_base_file": "mask_mid_base.png",
+            "logits_file": "mask_mid_logits.npy",
+            "cand_prefix": "mask_mid_",
+            "logits_prefix": "mask_mid_logits_",
+            "cand_re": _MASK_MID_CANDIDATE_RE,
+            "asset_key": "mask_mid",
+            "cand_key": "mask_mid_candidates",
+            "sel_key": "mask_mid_selected",
+        }
+    return {
+        "layer": "fg",
+        "mask_file": "mask.png",
+        "mask_base_file": "mask_base.png",
+        "logits_file": "mask_logits.npy",
+        "cand_prefix": "mask_",
+        "logits_prefix": "mask_logits_",
+        "cand_re": _MASK_CANDIDATE_RE,
+        "asset_key": "mask",
+        "cand_key": "mask_candidates",
+        "sel_key": "mask_selected",
+    }
 # Export-IDs stammen aus secrets.token_hex(12) -> nur Hex, 16..32 Zeichen.
 _EXPORT_ID_RE = re.compile(r"^[a-f0-9]{16,32}$")
 # Fertige Export-Videos (.mp4/.mov) sowie zugehörige Thumbnails (.jpg/.png), kein Traversal.
 _EXPORT_FILE_RE = re.compile(r"^[a-zA-Z0-9._-]+\.(mp4|mov|jpg|png)$")
 _FORMAT_TAG_RE = re.compile(r"^[a-zA-Z0-9_-]{1,16}$")
+_ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".aac", ".flac"}
+_MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB Limit für lokale Audiospuren
 
 # PIL-Format -> Dateiendung für das unveränderte Original.
 _EXT_BY_FORMAT = {
@@ -379,6 +419,85 @@ def _new_project_id() -> str:
     return f"{stamp}-{uuid.uuid4().hex[:8]}"
 
 
+_MAX_PROJECT_TAGS = 20
+_MAX_TAG_LEN = 40
+_THUMB_MAX_PX = 240
+
+
+def _sanitize_tags(raw: Any) -> list[str]:
+    """Bereinigt Projekt-Tags: String-Liste, getrimmt, dedupliziert, begrenzt."""
+    if not isinstance(raw, list):
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        tag = " ".join(item.strip().split())[:_MAX_TAG_LEN]
+        if not tag:
+            continue
+        key = tag.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(tag)
+        if len(result) >= _MAX_PROJECT_TAGS:
+            break
+    return result
+
+
+def _save_thumbnail_from_image(img: Image.Image, dest: Path) -> None:
+    """Erzeugt ein kompaktes JPEG-Vorschaubild (max. 240 px) atomar."""
+    thumb = _fit_longest_edge(img, _THUMB_MAX_PX)
+    if thumb.mode != "RGB":
+        if thumb.mode in ("RGBA", "LA") or (thumb.mode == "P" and "transparency" in thumb.info):
+            bg = Image.new("RGB", thumb.size, (18, 20, 23))
+            rgba = thumb.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[-1])
+            thumb = bg
+        else:
+            thumb = thumb.convert("RGB")
+    tmp = dest.with_suffix(".tmp.jpg")
+    thumb.save(tmp, format="JPEG", quality=82, optimize=True)
+    os.replace(tmp, dest)
+
+
+def _ensure_project_thumbnail(project_dir: Path) -> Path | None:
+    """Liefert thumb.jpg eines Projekts; erzeugt es bei Bedarf aus stage/work/original."""
+    thumb_path = project_dir / "thumb.jpg"
+    if thumb_path.is_file():
+        return thumb_path
+
+    candidates: list[Path] = [project_dir / "stage.png", project_dir / "work.png"]
+    meta_path = project_dir / "project.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            assets = meta.get("assets") or {}
+            for key in ("stage", "work", "original"):
+                fname = assets.get(key)
+                if isinstance(fname, str) and _FILENAME_RE.match(fname):
+                    candidates.append(project_dir / fname)
+        except (OSError, ValueError):
+            pass
+
+    src_path: Path | None = None
+    for cand in candidates:
+        if cand.is_file():
+            src_path = cand
+            break
+    if src_path is None:
+        return None
+
+    try:
+        with Image.open(src_path) as img:
+            img = ImageOps.exif_transpose(img)
+            _save_thumbnail_from_image(img, thumb_path)
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+    return thumb_path if thumb_path.is_file() else None
+
+
 def _deep_merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
     """Flache Verschmelzung mit einem Level Deep-Merge für verschachtelte Dicts."""
     result = dict(base)
@@ -468,7 +587,7 @@ def get_about() -> dict[str, Any]:
 
 @app.get("/api/projects")
 def list_projects() -> list[dict[str, Any]]:
-    """Alle Unterordner von projects_dir mit project.json auflisten."""
+    """Alle Unterordner von projects_dir mit project.json auflisten (neueste zuerst)."""
     projects: list[dict[str, Any]] = []
     if not PROJECTS_DIR.is_dir():
         return projects
@@ -479,15 +598,26 @@ def list_projects() -> list[dict[str, Any]]:
         if not meta.is_file():
             continue
         data = _read_project_json(child)
+        assets = data.get("assets", {}) if isinstance(data.get("assets"), dict) else {}
+        has_thumb = (
+            (child / "thumb.jpg").is_file()
+            or (child / "stage.png").is_file()
+            or (child / "work.png").is_file()
+            or bool(assets.get("original"))
+        )
         projects.append(
             {
                 "id": child.name,
                 "name": str(data.get("name") or "").strip(),
                 "mode": data.get("mode", ""),
-                "assets": data.get("assets", {}),
+                "tags": _sanitize_tags(data.get("tags", [])),
+                "created": str(data.get("created") or ""),
+                "assets": assets,
                 "duration": data.get("duration", 0.0),
+                "has_thumbnail": has_thumb,
             }
         )
+    projects.sort(key=lambda p: (p["created"] or p["id"]), reverse=True)
     return projects
 
 
@@ -496,6 +626,7 @@ async def create_project(
     file: UploadFile = File(...),
     mode: str = Form("document"),
     name: str = Form(""),
+    tags: str = Form(""),
 ) -> dict[str, Any]:
     """Bild-Upload annehmen, Projektordner mit Original/Work/Stage anlegen."""
     if not file.filename:
@@ -554,12 +685,15 @@ async def create_project(
 
         stage = _fit_longest_edge(img, PROFILE.max_stage_px)
         stage.save(project_dir / "stage.png", format="PNG")
+        _save_thumbnail_from_image(stage, project_dir / "thumb.jpg")
 
+        parsed_tags = _sanitize_tags([t for t in tags.split(",")]) if tags else []
         meta: dict[str, Any] = {
             "schema_version": 1,
             "id": project_id,
             "name": name.strip(),
             "mode": mode.strip() or "document",
+            "tags": parsed_tags,
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "fps": 25,
             "duration": 6.0,
@@ -630,6 +764,12 @@ def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
 
     # ID darf nicht überschrieben werden.
     payload.pop("id", None)
+
+    # Tags validieren und bereinigen (Liste kurzer Strings).
+    if "tags" in payload:
+        if not isinstance(payload["tags"], list):
+            raise HTTPException(status_code=400, detail="'tags' muss eine Liste von Strings sein.")
+        payload = {**payload, "tags": _sanitize_tags(payload["tags"])}
 
     # Vorhandenen Vektor-Masken-Entwurf nie versehentlich überschreiben:
     # nur validierte vector_mask-Payloads übernehmen, sonst den aktuellen
@@ -841,6 +981,23 @@ async def import_project_bundle(
             shutil.rmtree(staging_dir, ignore_errors=True)
 
 
+@app.get("/api/projects/{project_id}/thumbnail")
+def get_project_thumbnail(project_id: str) -> FileResponse:
+    """Kompaktes JPEG-Vorschaubild eines Projekts ausliefern (erzeugt es bei Bedarf)."""
+    project_dir = _project_dir(project_id)
+    thumb_path = project_dir / "thumb.jpg"
+    if not thumb_path.is_file():
+        with _project_lock(project_id):
+            thumb_path = _ensure_project_thumbnail(project_dir)
+    if thumb_path is None or not thumb_path.is_file():
+        raise HTTPException(status_code=404, detail="Kein Vorschaubild verfügbar.")
+    return FileResponse(
+        thumb_path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
 @app.get("/api/projects/{project_id}/files/{filename}")
 def get_project_file(project_id: str, filename: str) -> FileResponse:
     """Projektdatei ausliefern – strikt auf den Projektordner begrenzt."""
@@ -952,6 +1109,7 @@ async def project_segment(
     if points is None and box is None:
         raise HTTPException(status_code=400, detail="Mindestens 'points' oder 'box' erforderlich.")
 
+    spec = _layer_spec(payload.get("layer"))
     multimask = bool(payload.get("multimask", True))
     use_prev_mask = bool(payload.get("use_prev_mask", False))
     try:
@@ -960,8 +1118,8 @@ async def project_segment(
         raise HTTPException(status_code=400, detail="feather muss eine Ganzzahl sein.") from exc
     device = _resolve_job_device(payload)
 
-    output_path = project_dir / "mask.png"
-    logits_path = project_dir / "mask_logits.npy"
+    output_path = project_dir / spec["mask_file"]
+    logits_path = project_dir / spec["logits_file"]
     mask_input_arg = str(logits_path) if (use_prev_mask and logits_path.is_file()) else None
     cmd = [
         sys.executable, "-m", "app.workers.sam_worker",
@@ -977,65 +1135,88 @@ async def project_segment(
         cmd += ["--points", json.dumps(points, ensure_ascii=False)]
     if box is not None:
         cmd += ["--box", json.dumps(box, ensure_ascii=False)]
+
+    tmp_cand_dir: Path | None = None
+    cand_dir_arg: str | None = None
     if multimask:
-        # Alte Kandidatenmasken & -Logits entfernen, damit keine Reste bleiben.
-        for old in project_dir.glob("mask_*.png"):
-            if old.is_file() and _MASK_CANDIDATE_RE.match(old.name):
+        # Alte Kandidatenmasken & -Logits der gewählten Ebene entfernen.
+        for old in project_dir.glob(f"{spec['cand_prefix']}*.png"):
+            if old.is_file() and spec["cand_re"].match(old.name):
                 old.unlink(missing_ok=True)
-        for old_l in project_dir.glob("mask_logits_*.npy"):
+        for old_l in project_dir.glob(f"{spec['logits_prefix']}*.npy"):
             if old_l.is_file():
                 old_l.unlink(missing_ok=True)
-        # Kandidaten flach direkt im Projektordner ablegen (mask_0.png, mask_1.png, ...).
-        cmd += ["--multimask", "--candidates-dir", str(project_dir)]
+        if spec["layer"] == "mid":
+            tmp_cand_dir = Path(tempfile.mkdtemp(prefix="dm_sam_mid_"))
+            cand_dir_arg = str(tmp_cand_dir)
+        else:
+            cand_dir_arg = str(project_dir)
+        cmd += ["--multimask", "--candidates-dir", cand_dir_arg]
 
-    result = await _run_ai_job(
-        kind="sam",
-        device=device,
-        cmd=cmd,
-        kwargs={
-            "input_path": str(input_path),
-            "output_path": str(output_path),
-            "device": device,
-            "points": json.dumps(points, ensure_ascii=False) if points is not None else None,
-            "box": json.dumps(box, ensure_ascii=False) if box is not None else None,
-            "multimask": multimask,
-            "candidates_dir": str(project_dir) if multimask else None,
-            "feather": feather,
-            "mask_input_path": mask_input_arg,
-            "logits_out_path": str(logits_path),
-        },
-        label="sam_worker",
-    )
+    try:
+        result = await _run_ai_job(
+            kind="sam",
+            device=device,
+            cmd=cmd,
+            kwargs={
+                "input_path": str(input_path),
+                "output_path": str(output_path),
+                "device": device,
+                "points": json.dumps(points, ensure_ascii=False) if points is not None else None,
+                "box": json.dumps(box, ensure_ascii=False) if box is not None else None,
+                "multimask": multimask,
+                "candidates_dir": cand_dir_arg,
+                "feather": feather,
+                "mask_input_path": mask_input_arg,
+                "logits_out_path": str(logits_path),
+            },
+            label="sam_worker",
+        )
 
-    # project.json aktualisieren: assets.mask (+ Kandidatenliste, atomar).
+        # Bei Mittelgrund-Kandidaten aus dem Temp-Ordner nach mask_mid_<n>.png umbenennen.
+        if tmp_cand_dir is not None:
+            for cand in sorted(tmp_cand_dir.glob("mask_*.png")):
+                if cand.is_file() and _MASK_CANDIDATE_RE.match(cand.name):
+                    idx_str = cand.name[len("mask_"):-len(".png")]
+                    _atomic_write_bytes(project_dir / f"mask_mid_{idx_str}.png", cand.read_bytes())
+            for cand_l in sorted(tmp_cand_dir.glob("mask_logits_*.npy")):
+                if cand_l.is_file():
+                    idx_str = cand_l.name[len("mask_logits_"):-len(".npy")]
+                    _atomic_write_bytes(project_dir / f"mask_mid_logits_{idx_str}.npy", cand_l.read_bytes())
+    finally:
+        if tmp_cand_dir is not None:
+            shutil.rmtree(tmp_cand_dir, ignore_errors=True)
+
+    # project.json aktualisieren (atomar).
     with _project_lock(project_id):
         meta = _read_project_json(project_dir)
         assets = meta.get("assets")
         if not isinstance(assets, dict):
             assets = {}
-        assets["mask"] = "mask.png"
+        assets[spec["asset_key"]] = spec["mask_file"]
         if multimask:
-            # Flache Kandidatenliste im Projektordner (sortiert nach Index).
+            prefix_len = len(spec["cand_prefix"])
             candidate_names = sorted(
                 (
                     p.name
-                    for p in project_dir.glob("mask_*.png")
-                    if p.is_file() and _MASK_CANDIDATE_RE.match(p.name)
+                    for p in project_dir.glob(f"{spec['cand_prefix']}*.png")
+                    if p.is_file() and spec["cand_re"].match(p.name)
                 ),
-                key=lambda name: int(name[len("mask_"):-len(".png")]),
+                key=lambda name: int(name[prefix_len:-len(".png")]),
             )
-            assets["mask_candidates"] = candidate_names
-            # Vom Worker gewählte Kandidatendatei vermerken (höchster Score).
+            assets[spec["cand_key"]] = candidate_names
             selected_index = result.get("selected_index")
-            if isinstance(selected_index, int) and f"mask_{selected_index}.png" in candidate_names:
-                assets["mask_selected"] = f"mask_{selected_index}.png"
+            sel_name = f"{spec['cand_prefix']}{selected_index}.png" if isinstance(selected_index, int) else None
+            if sel_name and sel_name in candidate_names:
+                assets[spec["sel_key"]] = sel_name
         else:
-            assets["mask_candidates"] = []
-            assets.pop("mask_selected", None)
+            assets[spec["cand_key"]] = []
+            assets.pop(spec["sel_key"], None)
         meta["assets"] = assets
         _atomic_write_json(project_dir / "project.json", meta)
 
-    result["mask_asset"] = "mask.png"
+    result["mask_asset"] = spec["mask_file"]
+    result["layer"] = spec["layer"]
     return result
 
 
@@ -1225,27 +1406,28 @@ async def project_mask_select(
     project_dir = _project_dir(project_id)
     if payload is None:
         payload = {}
+    spec = _layer_spec(payload.get("layer"))
 
     # Ziel-Dateinamen aus 'index' oder 'filename' ableiten.
     filename: str | None = None
     index = payload.get("index")
     raw_filename = payload.get("filename")
     if isinstance(index, int) and not isinstance(index, bool):
-        filename = f"mask_{index}.png"
+        filename = f"{spec['cand_prefix']}{index}.png"
     elif isinstance(raw_filename, str):
         filename = raw_filename.strip()
-    if filename is None or not _MASK_CANDIDATE_RE.match(filename):
+    if filename is None or not spec["cand_re"].match(filename):
         raise HTTPException(
             status_code=400,
-            detail="Ungültige Auswahl: 'index' (Ganzzahl) oder 'filename' (mask_<n>.png) erforderlich.",
+            detail=f"Ungültige Auswahl: 'index' (Ganzzahl) oder 'filename' ({spec['cand_prefix']}<n>.png) erforderlich.",
         )
 
     # Nur registrierte Kandidaten akzeptieren.
     meta = _read_project_json(project_dir)
     assets = meta.get("assets")
-    candidates = assets.get("mask_candidates") if isinstance(assets, dict) else None
+    candidates = assets.get(spec["cand_key"]) if isinstance(assets, dict) else None
     if not isinstance(candidates, list) or filename not in candidates:
-        raise HTTPException(status_code=404, detail="Kandidat nicht in assets.mask_candidates.")
+        raise HTTPException(status_code=404, detail=f"Kandidat nicht in assets.{spec['cand_key']}.")
 
     # Pfadprüfung wie in get_project_file: muss direkt im Projektordner liegen.
     src = (project_dir / filename).resolve()
@@ -1253,20 +1435,20 @@ async def project_mask_select(
         raise HTTPException(status_code=404, detail="Datei nicht gefunden.")
 
     # Atomar kopieren (+ zugehörige Low-Res-Logits, falls vorhanden) + project.json aktualisieren.
-    cand_idx = filename[len("mask_") : -len(".png")]
-    src_logits = project_dir / f"mask_logits_{cand_idx}.npy"
+    cand_idx = filename[len(spec["cand_prefix"]) : -len(".png")]
+    src_logits = project_dir / f"{spec['logits_prefix']}{cand_idx}.npy"
     with _project_lock(project_id):
-        _atomic_write_bytes(project_dir / "mask.png", src.read_bytes())
+        _atomic_write_bytes(project_dir / spec["mask_file"], src.read_bytes())
         if src_logits.is_file():
-            _atomic_write_bytes(project_dir / "mask_logits.npy", src_logits.read_bytes())
+            _atomic_write_bytes(project_dir / spec["logits_file"], src_logits.read_bytes())
         meta = _read_project_json(project_dir)
         assets = meta.get("assets") if isinstance(meta.get("assets"), dict) else {}
-        assets["mask"] = "mask.png"
-        assets["mask_selected"] = filename
+        assets[spec["asset_key"]] = spec["mask_file"]
+        assets[spec["sel_key"]] = filename
         meta["assets"] = assets
         _atomic_write_json(project_dir / "project.json", meta)
 
-    return {"mask_asset": "mask.png", "mask_selected": filename}
+    return {"mask_asset": spec["mask_file"], "mask_selected": filename, "layer": spec["layer"]}
 
 
 def _rasterize_vector_mask(
@@ -1633,22 +1815,23 @@ def morph_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if delta_px < -20 or delta_px > 20:
         raise HTTPException(status_code=400, detail="'delta_px' muss zwischen -20 und 20 liegen.")
 
+    spec = _layer_spec(payload.get("layer"))
     project_dir = _project_dir(project_id)
     data = _read_project_json(project_dir)
     assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
 
     src_path: Path | None = None
-    selected = assets.get("mask_selected")
-    if isinstance(selected, str) and _MASK_CANDIDATE_RE.match(selected):
+    selected = assets.get(spec["sel_key"])
+    if isinstance(selected, str) and spec["cand_re"].match(selected):
         cand_path = project_dir / selected
         if cand_path.is_file():
             src_path = cand_path
     if src_path is None:
-        base_path = project_dir / "mask_base.png"
+        base_path = project_dir / spec["mask_base_file"]
         if base_path.is_file():
             src_path = base_path
     if src_path is None:
-        fallback = project_dir / "mask.png"
+        fallback = project_dir / spec["mask_file"]
         if fallback.is_file():
             src_path = fallback
     if src_path is None:
@@ -1677,15 +1860,15 @@ def morph_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not ok:
         raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
     with _project_lock(project_id):
-        _atomic_write_bytes(project_dir / "mask.png", encoded.tobytes())
+        _atomic_write_bytes(project_dir / spec["mask_file"], encoded.tobytes())
         data = _read_project_json(project_dir)
         assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
-        assets["mask"] = "mask.png"
+        assets[spec["asset_key"]] = spec["mask_file"]
         data["assets"] = assets
         _atomic_write_json(project_dir / "project.json", data)
 
     coverage = round(float((out > 127).mean()), 4)
-    return {"delta_px": delta_px, "mask": "mask.png", "coverage": coverage}
+    return {"delta_px": delta_px, "mask": spec["mask_file"], "coverage": coverage, "layer": spec["layer"]}
 
 
 @app.post("/api/projects/{project_id}/mask/paint")
@@ -1697,6 +1880,7 @@ def paint_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(strokes, list) or not (1 <= len(strokes) <= 200):
         raise HTTPException(status_code=400, detail="'strokes' muss eine Liste mit 1..200 Strichen sein.")
 
+    spec = _layer_spec(payload.get("layer"))
     project_dir = _project_dir(project_id)
     data = _read_project_json(project_dir)
     assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
@@ -1713,7 +1897,7 @@ def paint_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Referenzbild 'work' unlesbar.")
     h, w = ref.shape[:2]
 
-    mask_path = project_dir / "mask.png"
+    mask_path = project_dir / spec["mask_file"]
     if mask_path.is_file():
         existing = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
         if existing is None:
@@ -1763,16 +1947,16 @@ def paint_mask(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
     png_bytes = encoded.tobytes()
     with _project_lock(project_id):
-        _atomic_write_bytes(project_dir / "mask.png", png_bytes)
-        _atomic_write_bytes(project_dir / "mask_base.png", png_bytes)
+        _atomic_write_bytes(project_dir / spec["mask_file"], png_bytes)
+        _atomic_write_bytes(project_dir / spec["mask_base_file"], png_bytes)
         data = _read_project_json(project_dir)
         assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
-        assets["mask"] = "mask.png"
-        assets.pop("mask_selected", None)
+        assets[spec["asset_key"]] = spec["mask_file"]
+        assets.pop(spec["sel_key"], None)
         data["assets"] = assets
         _atomic_write_json(project_dir / "project.json", data)
 
-    return {"mask": "mask.png", "coverage": round(float((out > 127).mean()), 4)}
+    return {"mask": spec["mask_file"], "coverage": round(float((out > 127).mean()), 4), "layer": spec["layer"]}
 
 
 @app.post("/api/projects/{project_id}/depth/paint")
@@ -1825,8 +2009,8 @@ def paint_depth(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(stroke, dict):
             raise HTTPException(status_code=400, detail="Jeder Strich muss ein Objekt sein.")
         mode = stroke.get("mode", "near")
-        if mode not in ("near", "far"):
-            raise HTTPException(status_code=400, detail="mode muss 'near' oder 'far' sein.")
+        if mode not in ("near", "far", "flatten", "smooth"):
+            raise HTTPException(status_code=400, detail="mode muss 'near', 'far', 'flatten' oder 'smooth' sein.")
         radius_raw = stroke.get("radius", 48)
         if isinstance(radius_raw, bool) or not isinstance(radius_raw, (int, float)):
             raise HTTPException(status_code=400, detail="radius muss eine Zahl sein.")
@@ -1869,8 +2053,24 @@ def paint_depth(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
 
         if mode == "near":
             depth_f = np.clip(depth_f + stroke_mask * strength, 0.0, 1.0)
-        else:
+        elif mode == "far":
             depth_f = np.clip(depth_f - stroke_mask * strength, 0.0, 1.0)
+        elif mode == "flatten":
+            td_raw = stroke.get("target_depth")
+            if td_raw is not None and not isinstance(td_raw, bool) and isinstance(td_raw, (int, float)):
+                target_d = max(0.0, min(1.0, float(td_raw)))
+            else:
+                # Fallback: Median-Tiefe am Startpunkt des Strichs
+                x0, y0 = pts[0]
+                patch = depth_f[max(0, y0 - 2) : min(dh, y0 + 3), max(0, x0 - 2) : min(dw, x0 + 3)]
+                target_d = float(np.median(patch)) if patch.size else float(depth_f[y0, x0])
+            alpha = np.clip(stroke_mask * strength, 0.0, 1.0)
+            depth_f = np.clip(depth_f * (1.0 - alpha) + target_d * alpha, 0.0, 1.0)
+        else:  # smooth
+            blur_sigma = max(1.5, r_scaled * 0.35)
+            blurred = cv2.GaussianBlur(depth_f, (0, 0), sigmaX=blur_sigma, sigmaY=blur_sigma)
+            alpha = np.clip(stroke_mask * strength, 0.0, 1.0)
+            depth_f = np.clip(depth_f * (1.0 - alpha) + blurred * alpha, 0.0, 1.0)
 
     out_u16 = np.round(np.clip(depth_f, 0.0, 1.0) * 65535.0).astype(np.uint16)
     ok, encoded = cv2.imencode(".png", out_u16)
@@ -1899,6 +2099,81 @@ def paint_depth(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         "can_undo": True,
         "has_orig": True,
         "mean": round(float(depth_f.mean()), 4),
+    }
+
+
+@app.post("/api/projects/{project_id}/depth/filter")
+def filter_depth_map(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """Kanten-erhaltender Bilateral-Filter auf depth_16bit.png (glättet Flächen, schützt Objektkanten)."""
+    project_dir = _project_dir(project_id)
+    data = _read_project_json(project_dir)
+    assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
+
+    depth_name = assets.get("depth") if isinstance(assets.get("depth"), str) and assets.get("depth") else "depth_16bit.png"
+    depth_path = project_dir / Path(depth_name).name
+    if not depth_path.is_file():
+        raise HTTPException(status_code=404, detail="Keine Tiefenkarte vorhanden. Bitte zuerst Tiefe berechnen.")
+
+    req = payload if isinstance(payload, dict) else {}
+    try:
+        d = max(3, min(25, int(req.get("diameter", 9))))
+    except (TypeError, ValueError):
+        d = 9
+    try:
+        sigma_color = max(0.01, min(0.4, float(req.get("sigma_color", 0.08))))
+    except (TypeError, ValueError):
+        sigma_color = 0.08
+    try:
+        sigma_space = max(1.0, min(50.0, float(req.get("sigma_space", 12.0))))
+    except (TypeError, ValueError):
+        sigma_space = 12.0
+
+    import cv2
+    import numpy as np
+
+    depth_raw = cv2.imread(str(depth_path), cv2.IMREAD_UNCHANGED)
+    if depth_raw is None:
+        raise HTTPException(status_code=500, detail="Tiefenkarte konnte nicht gelesen werden.")
+    if depth_raw.ndim == 3:
+        depth_raw = depth_raw[:, :, 0]
+    if depth_raw.dtype == np.uint16:
+        depth_f = depth_raw.astype(np.float32) / 65535.0
+    else:
+        depth_f = depth_raw.astype(np.float32) / 255.0
+
+    filtered = cv2.bilateralFilter(depth_f, d=d, sigmaColor=sigma_color, sigmaSpace=sigma_space)
+    out_u16 = np.round(np.clip(filtered, 0.0, 1.0) * 65535.0).astype(np.uint16)
+    ok, encoded = cv2.imencode(".png", out_u16)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Tiefenkarte konnte nicht als 16-Bit-PNG kodiert werden.")
+    png_bytes = encoded.tobytes()
+
+    target_path = project_dir / "depth_16bit.png"
+    undo_path = project_dir / "depth_16bit_undo.png"
+    orig_path = project_dir / "depth_16bit_orig.png"
+    with _project_lock(project_id):
+        prev_bytes = depth_path.read_bytes()
+        if not orig_path.is_file():
+            _atomic_write_bytes(orig_path, prev_bytes)
+        _atomic_write_bytes(undo_path, prev_bytes)
+        _atomic_write_bytes(target_path, png_bytes)
+        meta = _read_project_json(project_dir)
+        meta_assets = meta.get("assets") if isinstance(meta.get("assets"), dict) else {}
+        if meta_assets.get("depth") != "depth_16bit.png":
+            meta_assets["depth"] = "depth_16bit.png"
+            meta["assets"] = meta_assets
+            _atomic_write_json(project_dir / "project.json", meta)
+
+    return {
+        "depth": "depth_16bit.png",
+        "can_undo": True,
+        "has_orig": True,
+        "diameter": d,
+        "sigma_color": sigma_color,
+        "sigma_space": sigma_space,
     }
 
 
@@ -1939,10 +2214,14 @@ def undo_depth_paint(
 
 
 @app.post("/api/projects/{project_id}/mask/invert")
-def invert_mask(project_id: str) -> dict[str, Any]:
+def invert_mask(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
     """Aktive Maske umkehren (Hintergrund <-> Motiv)."""
+    spec = _layer_spec((payload or {}).get("layer"))
     project_dir = _project_dir(project_id)
-    mask_path = project_dir / "mask.png"
+    mask_path = project_dir / spec["mask_file"]
     if not mask_path.is_file():
         raise HTTPException(status_code=404, detail="Keine Maske zum Umkehren vorhanden.")
 
@@ -1958,46 +2237,40 @@ def invert_mask(project_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail="Maske konnte nicht als PNG kodiert werden.")
     png_bytes = encoded.tobytes()
     with _project_lock(project_id):
-        _atomic_write_bytes(project_dir / "mask.png", png_bytes)
-        _atomic_write_bytes(project_dir / "mask_base.png", png_bytes)
-        (project_dir / "mask_logits.npy").unlink(missing_ok=True)
+        _atomic_write_bytes(project_dir / spec["mask_file"], png_bytes)
+        _atomic_write_bytes(project_dir / spec["mask_base_file"], png_bytes)
+        (project_dir / spec["logits_file"]).unlink(missing_ok=True)
         data = _read_project_json(project_dir)
         assets = data.get("assets") if isinstance(data.get("assets"), dict) else {}
-        assets["mask"] = "mask.png"
-        assets.pop("mask_selected", None)
+        assets[spec["asset_key"]] = spec["mask_file"]
+        assets.pop(spec["sel_key"], None)
         data["assets"] = assets
         _atomic_write_json(project_dir / "project.json", data)
 
-    return {"mask": "mask.png", "coverage": round(float((out > 127).mean()), 4)}
+    return {"mask": spec["mask_file"], "coverage": round(float((out > 127).mean()), 4), "layer": spec["layer"]}
 
 
 @app.delete("/api/projects/{project_id}/mask")
-async def project_mask_delete(project_id: str) -> dict[str, Any]:
-    """Maske, Kandidaten und Inpaint-Hintergrund löschen (Zurücksetzen).
-
-    Entfernt flach im Projektordner: ``mask.png``, ``mask_base.png``,
-    ``bg_clean.png`` sowie alle Kandidaten, die gegen ``_MASK_CANDIDATE_RE``
-    (``mask_<n>.png``) passen. In ``project.json`` werden die Keys ``mask``,
-    ``mask_candidates``, ``mask_selected`` und ``bg_clean`` aus ``assets``
-    entfernt (per ``.pop(..., None)`` – NICHT über ``_sanitize_asset_name``,
-    das für ``None`` den String ``"null"`` liefern würde). Der Vektor-Masken-
-    Entwurf ``vector_mask`` (Top-Level-Feld) bleibt als Entwurf erhalten.
-    ``project.json`` wird atomar zurückgeschrieben.
-    """
+async def project_mask_delete(project_id: str, layer: str = "fg") -> dict[str, Any]:
+    """Maske, Kandidaten und zugehöriges Inpaint löschen (layer='fg' oder 'mid')."""
+    spec = _layer_spec(layer)
     project_dir = _project_dir(project_id)
     meta = _read_project_json(project_dir)
 
     deleted: list[str] = []
-    for name in ("mask.png", "mask_base.png", "bg_clean.png", "mask_logits.npy"):
+    targets = [spec["mask_file"], spec["mask_base_file"], spec["logits_file"], "mid_clean.png"]
+    if spec["layer"] == "fg":
+        targets.append("bg_clean.png")
+    for name in targets:
         path = project_dir / name
         if path.is_file():
             path.unlink(missing_ok=True)
             deleted.append(name)
-    for path in sorted(project_dir.glob("mask_*.png")):
-        if path.is_file() and _MASK_CANDIDATE_RE.match(path.name):
+    for path in sorted(project_dir.glob(f"{spec['cand_prefix']}*.png")):
+        if path.is_file() and spec["cand_re"].match(path.name):
             path.unlink(missing_ok=True)
             deleted.append(path.name)
-    for path in sorted(project_dir.glob("mask_logits_*.npy")):
+    for path in sorted(project_dir.glob(f"{spec['logits_prefix']}*.npy")):
         if path.is_file():
             path.unlink(missing_ok=True)
             deleted.append(path.name)
@@ -2006,12 +2279,15 @@ async def project_mask_delete(project_id: str) -> dict[str, Any]:
         meta = _read_project_json(project_dir)
         assets = meta.get("assets")
         if isinstance(assets, dict):
-            for key in ("mask", "mask_candidates", "mask_selected", "bg_clean"):
+            keys_to_pop = [spec["asset_key"], spec["cand_key"], spec["sel_key"], "mid_clean"]
+            if spec["layer"] == "fg":
+                keys_to_pop.append("bg_clean")
+            for key in keys_to_pop:
                 assets.pop(key, None)
             meta["assets"] = assets
             _atomic_write_json(project_dir / "project.json", meta)
 
-    return {"deleted": deleted, "assets": meta.get("assets")}
+    return {"deleted": deleted, "assets": meta.get("assets"), "layer": spec["layer"]}
 
 
 @app.post("/api/mask/session/close")
@@ -2097,49 +2373,148 @@ async def project_inpaint(
     )
     device = _resolve_job_device(payload, default_device=default_dev)
 
+    mid_mask_path = project_dir / "mask_mid.png"
+    has_mid = mid_mask_path.is_file()
     output_path = project_dir / "bg_clean.png"
-    cmd = [
-        sys.executable, "-m", "app.workers.inpaint_worker",
-        "--input", str(input_path),
-        "--mask", str(mask_path),
-        "--output", str(output_path),
-        "--device", device,
-        "--dilate", str(dilate),
-        "--feather", str(feather),
-        "--max-side", str(max_side),
-        "--backend", backend,
-    ]
+    mid_clean_path = project_dir / "mid_clean.png"
 
-    result = await _run_ai_job(
-        kind="inpaint",
-        device=device,
-        cmd=cmd,
-        kwargs={
-            "input_path": str(input_path),
-            "mask_path": str(mask_path),
-            "output_path": str(output_path),
-            "device": device,
-            "dilate": dilate,
-            "feather": feather,
-            "max_side": max_side,
-            "backend": backend,
-        },
-        label="inpaint_worker",
-    )
+    async def _run_inpaint_pass(in_p: Path, m_p: Path, out_p: Path, lbl: str) -> dict[str, Any]:
+        cmd_p = [
+            sys.executable, "-m", "app.workers.inpaint_worker",
+            "--input", str(in_p),
+            "--mask", str(m_p),
+            "--output", str(out_p),
+            "--device", device,
+            "--dilate", str(dilate),
+            "--feather", str(feather),
+            "--max-side", str(max_side),
+            "--backend", backend,
+        ]
+        return await _run_ai_job(
+            kind="inpaint",
+            device=device,
+            cmd=cmd_p,
+            kwargs={
+                "input_path": str(in_p),
+                "mask_path": str(m_p),
+                "output_path": str(out_p),
+                "device": device,
+                "dilate": dilate,
+                "feather": feather,
+                "max_side": max_side,
+                "backend": backend,
+            },
+            label=lbl,
+        )
 
-    # project.json aktualisieren: assets.bg_clean = "bg_clean.png" (atomar).
+    if not has_mid:
+        result = await _run_inpaint_pass(input_path, mask_path, output_path, "inpaint_worker")
+        mid_clean_path.unlink(missing_ok=True)
+        with _project_lock(project_id):
+            meta = _read_project_json(project_dir)
+            assets = meta.get("assets")
+            if not isinstance(assets, dict):
+                assets = {}
+            assets["bg_clean"] = "bg_clean.png"
+            assets.pop("mid_clean", None)
+            meta["assets"] = assets
+            _atomic_write_json(project_dir / "project.json", meta)
+        result["bg_clean_asset"] = "bg_clean.png"
+        result["quality"] = quality
+        result["cascaded"] = False
+        return result
+
+    # Kaskadiertes 3-Ebenen-Inpainting (13.1):
+    # 1. Vordergrund (mask.png) aus input_path entfernen -> sauberer Mittelgrund mid_clean.png
+    # 2. Vereinigung (mask.png ∪ mask_mid.png) aus input_path entfernen -> sauberer Hintergrund bg_clean.png
+    await _run_inpaint_pass(input_path, mask_path, mid_clean_path, "inpaint_worker_mid")
+
+    tmp_union_dir = Path(tempfile.mkdtemp(prefix="dm_union_"))
+    try:
+        import cv2
+        import numpy as np
+
+        fg_m = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+        mid_m = cv2.imread(str(mid_mask_path), cv2.IMREAD_GRAYSCALE)
+        if fg_m is None or mid_m is None:
+            raise HTTPException(status_code=500, detail="Masken konnten für kaskadiertes Inpainting nicht gelesen werden.")
+        if mid_m.shape[:2] != fg_m.shape[:2]:
+            mid_m = cv2.resize(mid_m, (fg_m.shape[1], fg_m.shape[0]), interpolation=cv2.INTER_NEAREST)
+        union_m = np.maximum(fg_m, mid_m)
+        union_path = tmp_union_dir / "mask_union.png"
+        cv2.imwrite(str(union_path), union_m)
+
+        result = await _run_inpaint_pass(input_path, union_path, output_path, "inpaint_worker_bg")
+    finally:
+        shutil.rmtree(tmp_union_dir, ignore_errors=True)
+
     with _project_lock(project_id):
         meta = _read_project_json(project_dir)
         assets = meta.get("assets")
         if not isinstance(assets, dict):
             assets = {}
+        assets["mid_clean"] = "mid_clean.png"
         assets["bg_clean"] = "bg_clean.png"
         meta["assets"] = assets
         _atomic_write_json(project_dir / "project.json", meta)
 
     result["bg_clean_asset"] = "bg_clean.png"
+    result["mid_clean_asset"] = "mid_clean.png"
     result["quality"] = quality
+    result["cascaded"] = True
     return result
+
+
+@app.post("/api/projects/{project_id}/batch-prepare")
+async def project_batch_prepare(
+    project_id: str,
+    payload: dict[str, Any] | None = Body(default=None),
+) -> dict[str, Any]:
+    """Stapel-Vorbereitung eines Projekts auf ``PROFILE.batch_device`` (z. B. ``cuda:1``).
+
+    Führt nacheinander die gewünschten KI-Schritte aus (im ``museum``-Profil
+    jeweils als isolierter Subprozess ohne VRAM-Leak):
+      - ``run_depth`` (bool, Default ``True``) + ``depth_backend`` (Default ``"auto"``)
+      - ``run_auto_segment`` (bool, Default ``False``)
+      - ``run_inpaint`` (bool, Default ``False``; nur wenn eine Maske vorliegt)
+        + ``inpaint_backend`` (Default ``"auto"``)
+      - ``device`` (optional, Default ``PROFILE.batch_device``)
+    """
+    project_dir = _project_dir(project_id)
+    req = payload if isinstance(payload, dict) else {}
+    device = _resolve_job_device(req, default_device=PROFILE.batch_device)
+
+    run_depth = bool(req.get("run_depth", True))
+    depth_backend = str(req.get("depth_backend") or "auto").lower().strip()
+    run_auto_segment = bool(req.get("run_auto_segment", False))
+    run_inpaint = bool(req.get("run_inpaint", False))
+    inpaint_backend = str(req.get("inpaint_backend") or "auto").lower().strip()
+
+    steps: dict[str, Any] = {}
+    if run_depth:
+        steps["depth"] = await project_depth(
+            project_id,
+            backend=depth_backend,
+            payload={"backend": depth_backend, "device": device},
+        )
+    if run_auto_segment:
+        steps["auto_segment"] = await project_segment_auto(
+            project_id,
+            payload={"backend": "auto", "device": device},
+        )
+    if run_inpaint and (project_dir / "mask.png").is_file():
+        steps["inpaint"] = await project_inpaint(
+            project_id,
+            payload={"backend": inpaint_backend, "device": device},
+        )
+
+    return {
+        "project_id": project_id,
+        "device": device,
+        "execution_mode": PROFILE.execution_mode,
+        "steps": steps,
+        "project": _read_project_json(project_dir),
+    }
 
 
 @app.post("/api/projects/{project_id}/upscale")
@@ -2795,7 +3170,7 @@ async def export_finish(project_id: str, export_id: str) -> dict[str, Any]:
         loop_suffix = f"_{loop_mode}"
         if loop_count > 1:
             loop_suffix += f"_{loop_count}x"
-    stem = f"{project_id}_{timestamp}{tag_suffix}_{export_id[:6]}{loop_suffix}"
+    stem = f"{project_id}_{timestamp}_{export_id[:6]}{loop_suffix}{tag_suffix}"
     output_path = EXPORTS_DIR / f"{stem}{ext}"
 
     thumb_fmt = str(meta.get("thumbnail_format") or "none").lower().strip()
@@ -2911,6 +3286,123 @@ def list_exports() -> list[dict[str, Any]]:
     return [item[1] for item in entries]
 
 
+@app.post("/api/exports/sequence")
+async def create_export_sequence(
+    clips: str = Form(...),
+    transition_sec: float = Form(0.8),
+    transition_type: str = Form("fade"),
+    audio_fade_in_sec: float = Form(1.0),
+    audio_fade_out_sec: float = Form(1.5),
+    audio_volume: float = Form(1.0),
+    encoder: str | None = Form(None),
+    crf: int = Form(20),
+    title: str = Form("sequenz"),
+    audio: UploadFile | None = File(None),
+) -> dict[str, Any]:
+    """2–6 exportierte Clips per FFmpeg xfade + optionalem Audio zu einer Sequenz verbinden."""
+    try:
+        clip_names = json.loads(clips)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Ungültige Clip-Liste (JSON erwartet).") from exc
+
+    if not isinstance(clip_names, list) or not (2 <= len(clip_names) <= 6):
+        raise HTTPException(status_code=400, detail="Bitte zwischen 2 und 6 Video-Clips auswählen.")
+
+    exports_root = EXPORTS_DIR.resolve()
+    clip_paths: list[Path] = []
+    for raw_name in clip_names:
+        if not isinstance(raw_name, str) or not _EXPORT_FILE_RE.match(raw_name) or ".." in raw_name:
+            raise HTTPException(status_code=400, detail=f"Ungültiger Clip-Dateiname: {raw_name!r}")
+        if not raw_name.lower().endswith((".mp4", ".mov")):
+            raise HTTPException(status_code=400, detail=f"Nur Video-Dateien (.mp4/.mov) erlaubt: {raw_name}")
+        p = (EXPORTS_DIR / raw_name).resolve()
+        if p.parent != exports_root or not p.is_file():
+            raise HTTPException(status_code=404, detail=f"Export-Clip nicht gefunden: {raw_name}")
+        clip_paths.append(p)
+
+    t_type = (transition_type or "fade").strip().lower()
+    if t_type not in ("cut", "none") and t_type not in SEQUENCE_TRANSITIONS:
+        raise HTTPException(status_code=400, detail=f"Ungültiger Übergangstyp: {t_type}")
+
+    if not math.isfinite(transition_sec) or not (0.0 <= transition_sec <= 3.0):
+        transition_sec = max(0.0, min(3.0, transition_sec if math.isfinite(transition_sec) else 0.8))
+    if not math.isfinite(audio_fade_in_sec) or audio_fade_in_sec < 0.0:
+        audio_fade_in_sec = 1.0
+    if not math.isfinite(audio_fade_out_sec) or audio_fade_out_sec < 0.0:
+        audio_fade_out_sec = 1.5
+    if not math.isfinite(audio_volume) or not (0.05 <= audio_volume <= 2.0):
+        audio_volume = 1.0
+
+    crf_val = max(14, min(30, int(crf)))
+    enc_val = encoder.strip() if isinstance(encoder, str) and encoder.strip() else None
+    if enc_val is not None and enc_val not in ("h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264", "prores_ks"):
+        raise HTTPException(status_code=400, detail=f"Nicht unterstützter Encoder: {enc_val}")
+
+    safe_title = re.sub(r"[^a-zA-Z0-9_-]+", "_", (title or "").strip()).strip("_-")[:32] or "sequenz"
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    ext = ".mov" if enc_val == "prores_ks" else ".mp4"
+    EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = EXPORTS_DIR / f"{safe_title}_{timestamp}_{secrets.token_hex(3)}{ext}"
+
+    tmp_dir: Path | None = None
+    audio_tmp_path: Path | None = None
+    try:
+        if audio is not None and audio.filename:
+            audio_ext = Path(audio.filename).suffix.lower()
+            if audio_ext not in _ALLOWED_AUDIO_EXTS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Nicht unterstütztes Audioformat '{audio_ext}'. Erlaubt: mp3, wav, m4a, ogg, aac, flac.",
+                )
+            audio_bytes = await audio.read(_MAX_AUDIO_UPLOAD_BYTES + 1)
+            if len(audio_bytes) > _MAX_AUDIO_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="Audiodatei überschreitet das Limit von 50 MB.")
+            if audio_bytes:
+                tmp_dir = Path(tempfile.mkdtemp(prefix="dm_seq_"))
+                audio_tmp_path = tmp_dir / f"track{audio_ext}"
+                audio_tmp_path.write_bytes(audio_bytes)
+
+        result = await asyncio.to_thread(
+            build_video_sequence,
+            clip_paths,
+            output_path,
+            transition_sec=transition_sec,
+            transition_type=t_type,
+            audio_path=audio_tmp_path,
+            audio_fade_in_sec=audio_fade_in_sec,
+            audio_fade_out_sec=audio_fade_out_sec,
+            audio_volume=audio_volume,
+            encoder=enc_val,
+            crf_or_cq=crf_val,
+        )
+        out_file = Path(result["output_path"])
+        size_bytes = out_file.stat().st_size if out_file.is_file() else 0
+        return {
+            "filename": out_file.name,
+            "download_url": f"/api/exports/{out_file.name}",
+            "encoder_used": result["encoder_used"],
+            "fallback_triggered": result["fallback_triggered"],
+            "duration_sec": result["duration_sec"],
+            "clips_count": result["clips_count"],
+            "transition_sec": result["transition_sec"],
+            "transition_type": result["transition_type"],
+            "has_audio": result["has_audio"],
+            "width": result["width"],
+            "height": result["height"],
+            "fps": result["fps"],
+            "size_bytes": size_bytes,
+        }
+    except HTTPException:
+        raise
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=f"Sequenz-Export fehlgeschlagen: {exc}") from exc
+    finally:
+        if tmp_dir is not None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 @app.get("/api/exports/{filename}")
 def get_export_file(filename: str) -> FileResponse:
     """Fertiges Export-Video als Download ausliefern (nur .mp4/.mov)."""
@@ -2935,6 +3427,13 @@ def delete_export_file(filename: str) -> dict[str, Any]:
     file_path.unlink()
     return {"filename": filename, "deleted": True}
 
+
+# ---------------------------------------------------------------------------
+# Lokalisierungsdateien (locales/*.json) unter "/locales" mounten.
+# ---------------------------------------------------------------------------
+_LOCALES_DIR = REPO_ROOT / "locales"
+if _LOCALES_DIR.is_dir():
+    app.mount("/locales", StaticFiles(directory=str(_LOCALES_DIR)), name="locales")
 
 # ---------------------------------------------------------------------------
 # Statisches Frontend: web/ unter "/" mounten – NACH allen /api-Routen.

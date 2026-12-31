@@ -404,7 +404,7 @@ Ziel: Clips direkt in `docu-motion` ausstellungs- und sendefertig machen – mit
 
 ---
 
-## ⬜ Phase 12: Produktions-Workflow, Sequenzen & Austausch (Priorität: Mittel)
+## ✅ Phase 12: Produktions-Workflow, Sequenzen & Austausch (Priorität: Mittel)
 
 Ziel: Reibungspunkte im Archiv- und Ausstellungs-Alltag beseitigen – lokale Tiefenkorrektur, Multi-Format-Ausgabe, portabler Projektaustausch zwischen Z8 und Museum sowie einfache Clip-Sequenzen.
 
@@ -429,7 +429,7 @@ Ziel: Reibungspunkte im Archiv- und Ausstellungs-Alltag beseitigen – lokale Ti
 - **Betroffene Dateien:** `app/main.py`, `web/index.html` / `web/app.js`
 - **Verifikation:** Projekt als `.zip` herunterladen, unter neuer ID wieder importieren -> alle Assets, Masken, Tiefe und Keyframes sind 1:1 vorhanden.
 
-### ⬜ 12.4 Mini-Sequenz-Builder (Mehrere Projekte + optionales Audio via FFmpeg)
+### ✅ 12.4 Mini-Sequenz-Builder (Mehrere Projekte + optionales Audio via FFmpeg)
 - **Maßnahme:**
   - Backend-Endpunkt `POST /api/exports/sequence` kombiniert 2–6 bereits exportierte Clips (oder Projekte) per FFmpeg (`xfade`-Überblendung, konfigurierbare Übergangsdauer) und optionaler lokaler Audiospur (`.mp3`/`.wav`, mit sanftem Fade-in/Fade-out) zu einem fertigen Ausstellungs-Clip.
   - Kompakte Sequenz-Zusammenstellung in Tab 4 (Reihenfolge wählen, Übergangsdauer, optional Audio-Datei anhängen).
@@ -438,11 +438,11 @@ Ziel: Reibungspunkte im Archiv- und Ausstellungs-Alltag beseitigen – lokale Ti
 
 ---
 
-## ⬜ Phase 13: Multi-Layer-Parallax (Optionales 2. Tiefenmotiv) (Priorität: Mittel)
+## ✅ Phase 13: Multi-Layer-Parallax (Optionales 2. Tiefenmotiv) (Priorität: Mittel)
 
 Ziel: Klassische 3-stufige Tiefenstaffelung (*Vordergrund → Mittelgrund → Hintergrund*) für komplexe historische Szenenfotos ermöglichen (z. B. Person/Objekt ganz vorne + Bauwerk im Mittelgrund + Himmel/Stadt im Hintergrund), ohne die Einfachheit des 1-Motiv-Standards zu verlieren.
 
-### ⬜ 13.1 Optionales 2. Tiefenmotiv (Mittelgrund-Ebene + kaskadiertes Inpainting)
+### ✅ 13.1 Optionales 2. Tiefenmotiv (Mittelgrund-Ebene + kaskadiertes Inpainting)
 - **Maßnahme:**
   - Zweite, komplett optionale Freistell-Ebene (`mask_mid.png` + `mid_clean.png`, relative Pfade in `project.json`) im Backend unterstützen: Kaskadiertes Inpainting in fester Tiefenreihenfolge (1. Vordergrund `mask.png` aus `work.png` entfernen → sauberer Mittelgrund `mid_clean.png`; 2. `mask.png ∪ mask_mid.png` entfernen → sauberer Hintergrund `bg_clean.png`).
   - In Three.js (`web/app.js`) ein optionales `midMesh` zwischen `mainMesh` (Hintergrund) und `fgMesh` (Vordergrund) rendern; bestehende 1-Motiv-Projekte bleiben 100 % unverändert kompatibel.
@@ -451,6 +451,83 @@ Ziel: Klassische 3-stufige Tiefenstaffelung (*Vordergrund → Mittelgrund → Hi
   - Schritt A: `app/main.py` (Masken-/Inpaint-Erweiterung für `layer=fg|mid`)
   - Schritt B: `web/index.html`, `web/app.js`
 - **Verifikation:** Foto mit Vordergrund-Person + Mittelgrund-Bauwerk + Himmel in 3 Ebenen trennen -> starker Porträt-Parallax läuft ohne Schlieren an beiden Kanten, Reload & MP4-Export bleiben identisch.
+
+---
+
+## ✅ Phase 14: Bildqualität, Tiefen-Feinschliff & Kino-Look (Priorität: Hoch)
+
+Ziel: Die 3D-Bildqualität und filmische Wirkung auf das Niveau spezialisierter VFX-/Doku-Tools heben – ohne Artefakte an feinen Konturen, mit echter Schärfeverlagerung und plastischer Lichtwirkung.
+
+### ✅ 14.1 Tiefen-Pinsel „Ebnen (Pipette) + Glätten“ & kanten-erhaltender Tiefen-Filter
+- **Maßnahme:**
+  - `POST /api/projects/{id}/depth/paint` um zwei Modi erweitern: **`flatten`** (zieht die bemalte Fläche sanft auf einen per Pipette aufgenommenen Ziel-Tiefenwert `target_depth` – ideal für ebene Fassaden, Türme und Personen ohne Stufen) und **`smooth`** (glättet lokale Tiefenstufen im Pinselbereich).
+  - Neuer Endpunkt `POST /api/projects/{id}/depth/filter` für einen **kanten-erhaltenden Bilateral-Filter** auf `depth_16bit.png` (glättet `DA3`-Rauschen auf Flächen, erhält aber Objektkanten – mit voller Undo-/Original-Sicherung).
+  - Im Tiefen-Pinsel-UI (`web/index.html` / `web/app.js`): Werkzeuge `▲ Näher`, `▼ Weiter`, `═ Ebnen` (inkl. Pipette / Alt-Klick zum Aufnehmen der Tiefe), `≈ Glätten` sowie 1-Klick-Button **„Tiefenkarte kanten-erhaltend glätten“**.
+- **Betroffene Dateien:** `app/main.py`, `web/index.html`, `web/app.js`
+- **Verifikation:** Tiefenwert per Pipette aufnehmen und Turm/Fassade ebnen -> gleichmäßige Tiefe ohne Stufen; Bilateral-Filter glättet Rauschen, Undo/Original stellt 1:1 wieder her.
+
+### ✅ 14.2 Schärfeverlagerung über die Zeit (Rack Focus / echtes Tiefen-Bokeh)
+- **Maßnahme:**
+  - Tiefenabhängige Unschärfe (DoF) im Fragment-Shader (`MAIN_FRAG` + `FG_FRAG`) auf echten Fokus-Tiefenwert (`uFocusDepth`, `0..1`) umstellen, der entlang `t = 0..1` zwischen Start-Fokus und Ziel-Fokus wandert (z. B. erst Vordergrund scharf → dann Hintergrund scharf).
+  - Kompakte Steuerung in Tab 3 (Fokus-Verlagerung an/aus, Start-Fokus, End-Fokus, Stärke) + Speicherung in `project.json`.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** Rack-Focus von Vordergrund (0.85) auf Hintergrund (0.20) läuft ruckelfrei im Scrub-Slider und im MP4-Export.
+
+### ✅ 14.3 Subtiles 3D-Licht & Ebenen-Kontaktschatten (Relighting)
+- **Maßnahme:**
+  - Optionaler, non-destruktiver **3D-Licht-Sweep** im Fragment-Shader (berechnet Oberflächen-Normalen direkt aus `depth_16bit.png` und lässt einen sanften, richtungsabhängigen Lichtschimmer über die Szene gleiten).
+  - Optionaler weicher **Ebenen-Schatten** hinter `fgMesh` / `midMesh` auf dem darunterliegenden Layer für mehr räumliche Plastizität.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** Licht-Sweep und Ebenen-Schatten in Tab 3 zuschaltbar, deterministisch im MP4-Export, ohne Übersättigung historischer Scans.
+
+---
+
+## ✅ Phase 15: Schnitt-Komfort, Timing & Auto-Regisseur (Priorität: Mittel)
+
+Ziel: Professionelles Schnitt- und Timing-Gefühl direkt auf der Bühne – ohne überladene NLE-Oberfläche.
+
+### ✅ 15.1 Start-/End-Halt (Hold) & Schwarzblende (Fade-in / Fade-out)
+- **Maßnahme:**
+  - Optionale Standzeit am Clip-Anfang und -Ende (`holdStartSec`, `holdEndSec`) sowie weiche Schwarz-/Weißblende (`fadeInSec`, `fadeOutSec`) im Live-Player und im MP4-Export.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** Clip mit 0,8 s Fade-in und 1,0 s End-Halt rendert identisch in Vorschau und Export.
+
+### ✅ 15.2 Kompakte visuelle Mini-Timeline unter der Bühne
+- **Maßnahme:**
+  - Schlanke 1-Zeilen-Spurleiste über/unter dem Scrub-Slider mit farblich getrennten Markern für Kamera-Zwischenstopp (`mid`), Bauchbinde (`start_t..end_t`), Vergleichs-Wipe und Annotationen.
+- **Betroffene Dateien:** `web/index.html`, `web/app.js`
+- **Verifikation:** Marker spiegeln Änderungen live wider und lassen sich direkt anklicken/verschieben.
+
+### ✅ 15.3 Automatische Motiv-Kameraführung („Auto-Regisseur“)
+- **Maßnahme:**
+  - 1-Klick-Button „Kamera aufs Motiv ausrichten“ berechnet aus Masken-/Tiefen-Schwerpunkt und Seitenverhältnis automatisch stimmige Start- und End-Keyframes.
+- **Betroffene Dateien:** `web/app.js`, `web/index.html`
+- **Verifikation:** Hoch- und Querformat-Fotos mit außermittigem Hauptmotiv erhalten sofort eine stimmige Kamerafahrt.
+
+---
+
+## ✅ Phase 16: Archiv- & Museums-Produktion (Priorität: Mittel)
+
+Ziel: Hohe Stückzahlen und zweisprachige Ausstellungs-Workflows im Museums- und Archiv-Alltag drastisch beschleunigen.
+
+### ✅ 16.1 Projekt-Übersicht mit Thumbnails, Suche & Tags
+- **Maßnahme:**
+  - Kompakte Projekt-Suche/Filter und kleine Vorschaubilder in der Projektverwaltung, damit auch 30+ Archiv-Projekte sofort auffindbar bleiben.
+- **Betroffene Dateien:** `app/main.py`, `web/index.html`, `web/app.js`
+- **Verifikation:** Projekte nach Name/Modus filtern und per Thumbnail direkt öffnen.
+
+### ✅ 16.2 Stapelverarbeitung (Batch-Queue für Archiv-Scans)
+- **Maßnahme:**
+  - Mehrere Bilder im Stapel importieren und nacheinander automatisch durch `Tiefe` + optional `Auto-Freistellung` + Vorlage + Export laufen lassen (nutzt `batch_device` / `cuda:1` auf der Workstation).
+- **Betroffene Dateien:** `app/main.py`, `web/index.html`, `web/app.js`
+- **Verifikation:** 3 Testbilder im Stapel durchlaufen ohne VRAM-Leak (auch im `museum`-Subprozess-Modus).
+
+### ✅ 16.3 Zweisprachige Ausstellungs-Bauchbinden (`DE` / `EN`) & `locales/`
+- **Maßnahme:**
+  - Optionale Zweitsprache für Titel/Untertitel/Quellenangabe mit 1-Klick-Doppel-Export (`_de.mp4` + `_en.mp4`) sowie Auslagerung der UI-Texte in `locales/de.json` und `locales/en.json`.
+- **Betroffene Dateien:** `locales/` (neu), `web/index.html`, `web/app.js`
+- **Verifikation:** Zweisprachiger Export erzeugt beide Sprachversionen sauber benannt in `exports/`.
+
 
 
 

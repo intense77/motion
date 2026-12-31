@@ -116,7 +116,20 @@
       color: var(--muted);
     }
     .sidebar-topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-    .sidebar-topbar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+    .sidebar-topbar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+    .history-btns { display: inline-flex; align-items: center; gap: 3px; }
+    .history-btns .icon-btn {
+      padding: 3px 7px;
+      font-size: 13px;
+      line-height: 1.1;
+      min-width: 26px;
+      background: #1c2128;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--text);
+    }
+    .history-btns .icon-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    .history-btns .icon-btn.is-armed { border-color: var(--warn); color: var(--warn); background: rgba(240, 180, 41, 0.14); }
     .stage-info-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: #14181e; font-size: 12px; color: var(--muted); }
     .stage-info-row button { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
     .preset-list { display: flex; flex-direction: column; gap: 6px; }
@@ -254,6 +267,21 @@
       cursor: pointer;
     }
     .export-item a.export-dl-btn:hover { border-color: var(--accent); }
+    .seq-add-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .seq-add-row select, .seq-add-row input[type="file"] {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .seq-item-idx {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      min-width: 16px;
+    }
     .btn-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -548,7 +576,70 @@
       opacity: 0.38;
       pointer-events: none;
     }
-    #scrub { flex: 1; }
+    #scrub { width: 100%; margin: 0; }
+    .scrub-track-wrap {
+      flex: 1 1 auto;
+      min-width: 80px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .mini-timeline {
+      position: relative;
+      height: 12px;
+      border-radius: 4px;
+      background: #10141a;
+      border: 1px solid var(--border);
+      overflow: visible;
+      cursor: pointer;
+      user-select: none;
+    }
+    .mt-seg {
+      position: absolute;
+      top: 1px;
+      bottom: 1px;
+      border-radius: 2px;
+      pointer-events: auto;
+    }
+    .mt-seg-hold { background: rgba(148, 163, 184, 0.25); pointer-events: none; }
+    .mt-seg-fade-in { background: linear-gradient(90deg, rgba(255,255,255,0.28), transparent); pointer-events: none; }
+    .mt-seg-fade-out { background: linear-gradient(270deg, rgba(255,255,255,0.28), transparent); pointer-events: none; }
+    .mt-seg-caption { background: rgba(52, 211, 153, 0.38); border: 1px solid rgba(52, 211, 153, 0.85); top: 1px; height: 5px; bottom: auto; }
+    .mt-seg-compare { background: rgba(56, 189, 248, 0.38); border: 1px solid rgba(56, 189, 248, 0.85); top: 6px; height: 4px; bottom: auto; }
+    .mt-seg-ann { background: rgba(251, 146, 60, 0.45); border: 1px solid rgba(251, 146, 60, 0.9); top: 6px; height: 4px; bottom: auto; }
+    .mt-handle {
+      position: absolute;
+      top: -2px;
+      bottom: -2px;
+      width: 6px;
+      margin-left: -3px;
+      border-radius: 2px;
+      background: #e6eaf0;
+      cursor: ew-resize;
+      z-index: 3;
+    }
+    .mt-handle:hover { background: var(--accent); }
+    .mt-mid-diamond {
+      position: absolute;
+      top: 50%;
+      width: 7px;
+      height: 7px;
+      background: var(--accent);
+      border: 1px solid #0d0f12;
+      transform: translate(-50%, -50%) rotate(45deg);
+      z-index: 4;
+      cursor: pointer;
+    }
+    .mt-playhead {
+      position: absolute;
+      top: -1px;
+      bottom: -1px;
+      width: 2px;
+      margin-left: -1px;
+      background: #fff;
+      pointer-events: none;
+      z-index: 5;
+    }
     .scrub-end-btn {
       background: transparent;
       border: 1px solid transparent;
@@ -995,6 +1086,350 @@
       line-height: 1.35;
     }
     .help-retry-btn { margin-top: 8px; }
+
+    /* ---------- Projekt-Übersicht mit Thumbnails, Suche & Tags (16.1) ---------- */
+    .proj-browser {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .proj-search-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .proj-search-wrap {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+    }
+    .proj-search-wrap input {
+      width: 100%;
+      padding: 5px 24px 5px 8px;
+      font-size: 12.5px;
+    }
+    .proj-search-clear {
+      position: absolute;
+      right: 4px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 1px 5px;
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .proj-search-clear:hover { color: var(--text); }
+    .proj-filter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .proj-mode-pills {
+      display: inline-flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .proj-filter-btn {
+      padding: 2px 8px;
+      font-size: 11.5px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #14181e;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .proj-filter-btn:hover { color: var(--text); border-color: var(--muted); }
+    .proj-filter-btn.active {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: rgba(217, 160, 67, 0.12);
+      font-weight: 600;
+    }
+    .proj-count {
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .proj-tag-filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .proj-tag-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      font-size: 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #14181e;
+      color: var(--muted);
+      cursor: pointer;
+      max-width: 100%;
+    }
+    .proj-tag-chip:hover { color: var(--text); border-color: var(--muted); }
+    .proj-tag-chip.active {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: rgba(217, 160, 67, 0.14);
+      font-weight: 600;
+    }
+    .proj-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-height: 220px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .proj-card {
+      display: grid;
+      grid-template-columns: 52px 1fr;
+      gap: 8px;
+      align-items: center;
+      padding: 5px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #14181e;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      color: var(--text);
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .proj-card:hover {
+      border-color: var(--muted);
+      background: #1b2028;
+    }
+    .proj-card.active {
+      border-color: var(--accent);
+      background: rgba(217, 160, 67, 0.11);
+    }
+    .proj-thumb {
+      width: 52px;
+      height: 38px;
+      border-radius: 4px;
+      object-fit: cover;
+      background: #0d0f12;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      display: block;
+      flex-shrink: 0;
+    }
+    .proj-thumb-placeholder {
+      width: 52px;
+      height: 38px;
+      border-radius: 4px;
+      background: #0d0f12;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .proj-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .proj-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .proj-sub {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .proj-mode-badge {
+      font-size: 10.5px;
+      padding: 0 5px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+    }
+    .proj-tags-inline {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 3px;
+      margin-top: 1px;
+    }
+    .proj-tag-pill {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(217, 160, 67, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(217, 160, 67, 0.30);
+      white-space: nowrap;
+      max-width: 110px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .proj-empty {
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+      padding: 12px 8px;
+      border: 1px dashed var(--border);
+      border-radius: 6px;
+      background: #14181e;
+    }
+    .proj-tags-editor {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 7px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #14181e;
+    }
+    .proj-tags-editor-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .proj-active-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .proj-active-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px 1px 8px;
+      font-size: 11px;
+      border-radius: 999px;
+      background: rgba(217, 160, 67, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(217, 160, 67, 0.35);
+    }
+    .proj-active-tag button {
+      background: transparent;
+      border: none;
+      color: var(--accent);
+      padding: 0 2px;
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .proj-active-tag button:hover { color: var(--danger); }
+    .proj-tag-add-row {
+      display: flex;
+      gap: 5px;
+    }
+    .proj-tag-add-row input {
+      flex: 1;
+      min-width: 0;
+      padding: 4px 7px;
+      font-size: 12px;
+    }
+    .proj-tag-add-row button {
+      padding: 4px 9px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    /* ---------- Stapelverarbeitung / Batch-Queue (16.2) ---------- */
+    .batch-details {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: #14181e;
+    }
+    .batch-details summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--text);
+    }
+    .batch-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .batch-queue-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 165px;
+      overflow-y: auto;
+    }
+    .batch-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      font-size: 11.5px;
+    }
+    .batch-item-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text);
+      flex: 1;
+    }
+    .batch-item-state {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .batch-item-state.is-busy { color: var(--accent); font-weight: 600; }
+    .batch-item-state.is-ok { color: var(--success); font-weight: 600; }
+    .batch-item-state.is-err { color: var(--danger); font-weight: 600; }
+
+    /* ---------- Zweisprachigkeit & UI-Sprache (16.3) ---------- */
+    .lang-toggle-btn {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #14181e;
+      color: var(--muted);
+      cursor: pointer;
+      letter-spacing: 0.04em;
+    }
+    .lang-toggle-btn:hover { color: var(--accent); border-color: var(--accent); }
+    .caption-lang-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .caption-en-fields {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-left: 8px;
+      border-left: 2px solid var(--accent);
+    }
     .hidden { display: none; }
   </style>
 </head>
@@ -1005,20 +1440,26 @@
       <div class="sidebar-topbar">
         <h1>docu-motion</h1>
         <div class="sidebar-topbar-right">
-          <div id="backend-status" class="status-line">Prüfe …</div>
           <div id="dirty-bar" class="dirty-bar hidden">
             <span id="dirty-badge" class="dirty-badge">●</span>
-            <button type="button" id="btn-save-quick" class="primary">Speichern</button>
+            <button type="button" id="btn-save-quick" class="primary" data-i18n="topbar.save">Speichern</button>
           </div>
-          <button type="button" id="btn-open-help" class="help-icon-btn" title="Hilfe &amp; Tastenkürzel (?)" aria-label="Hilfe &amp; Kurzanleitung öffnen">?</button>
+          <div class="history-btns" role="group" aria-label="Verlauf">
+            <button type="button" id="btn-global-undo" class="icon-btn" title="Rückgängig (Strg+Z)" aria-label="Rückgängig" disabled>↶</button>
+            <button type="button" id="btn-global-redo" class="icon-btn" title="Wiederholen (Strg+Y)" aria-label="Wiederholen" disabled>↷</button>
+            <button type="button" id="btn-global-reset" class="icon-btn" title="Auf Anfang zurücksetzen (2× klicken)" aria-label="Auf Anfang zurücksetzen">↺</button>
+          </div>
+          <button type="button" id="btn-ui-lang" class="lang-toggle-btn" title="Sprache wechseln (Deutsch / English)" data-i18n-title="topbar.lang_title">DE</button>
+          <button type="button" id="btn-open-help" class="help-icon-btn" title="Hilfe &amp; Tastenkürzel (?)" data-i18n-title="topbar.help_title" aria-label="Hilfe &amp; Kurzanleitung öffnen">?</button>
         </div>
       </div>
+      <div id="backend-status" class="status-line">Prüfe …</div>
 
       <nav class="tab-bar">
-        <button type="button" class="tab-btn active" data-tab="source">1. Quelle</button>
-        <button type="button" class="tab-btn" data-tab="focus">2. Szene &amp; Kamera</button>
-        <button type="button" class="tab-btn" data-tab="look">3. Look &amp; Timing</button>
-        <button type="button" class="tab-btn" data-tab="export">4. Export</button>
+        <button type="button" class="tab-btn active" data-tab="source" data-i18n="tab.source">1. Quelle</button>
+        <button type="button" class="tab-btn" data-tab="focus" data-i18n="tab.focus">2. Szene &amp; Kamera</button>
+        <button type="button" class="tab-btn" data-tab="look" data-i18n="tab.look">3. Look &amp; Timing</button>
+        <button type="button" class="tab-btn" data-tab="export" data-i18n="tab.export">4. Export</button>
       </nav>
 
       <div id="action-status" class="status-line"></div>
@@ -1026,45 +1467,75 @@
 
       <section id="tab-source" class="tab-panel">
       <fieldset>
-        <legend>Projekt &amp; Bild</legend>
-        <label>
-          Projekt
-          <span class="row">
-            <select id="project-select" disabled></select>
-            <button type="button" id="btn-refresh-projects" disabled>Aktualisieren</button>
-          </span>
-        </label>
-        <div class="btn-grid">
-          <button type="button" id="btn-rename-project" disabled>Umbenennen</button>
-          <button type="button" id="btn-delete-project" class="danger-outline" disabled>Projekt löschen</button>
-        </div>
-        <div class="btn-grid">
-          <button type="button" id="btn-bundle-export" title="Komplettes Projekt als .zip-Paket für Transfer (z. B. Z8 ↔ Museum) herunterladen" disabled>Export (.zip)</button>
-          <button type="button" id="btn-bundle-import" title="Exportiertes Projekt-Paket (.zip) unter neuer ID lokal importieren" disabled>Import (.zip)</button>
-        </div>
-        <input id="bundle-import-file" type="file" accept=".zip,application/zip" class="hidden" />
-        <div id="rename-project-row" class="inline-confirm hidden">
-          <input id="rename-project-input" type="text" placeholder="Neuer Projektname" />
-          <button type="button" id="btn-rename-confirm" class="primary">OK</button>
-          <button type="button" id="btn-rename-cancel">Abbrechen</button>
-        </div>
-        <div id="delete-project-row" class="inline-confirm hidden">
-          <span>Projekt wirklich löschen?</span>
-          <button type="button" id="btn-delete-confirm" class="danger-outline">Ja, löschen</button>
-          <button type="button" id="btn-delete-cancel">Abbrechen</button>
-        </div>
+        <legend data-i18n="source.legend_project">Projekt &amp; Bild</legend>
         <div id="upload-dropzone" class="dropzone is-disabled" role="button" tabindex="0" aria-label="Neues Bild hierher ziehen oder klicken zum Auswählen">
-          <strong>Neues Bild hierher ziehen oder klicken</strong>
-          <small>PNG, JPG, WebP – legt direkt ein Projekt an</small>
+          <strong data-i18n="source.dropzone_title">Neues Bild hierher ziehen oder klicken</strong>
+          <small data-i18n="source.dropzone_sub">PNG, JPG, WebP – legt direkt ein Projekt an</small>
         </div>
         <input id="backend-upload" type="file" accept="image/*" class="hidden" disabled />
-        <details id="new-project-details">
-          <summary>Mit eigenem Projektnamen hochladen …</summary>
-          <label>
-            Projektname
-            <input id="backend-project-name" type="text" placeholder="z. B. Siegel 1848" disabled />
-          </label>
-          <button type="button" id="btn-create-project" class="btn-block" disabled>Datei wählen &amp; anlegen</button>
+        <select id="project-select" class="hidden" disabled aria-hidden="true"></select>
+        <div class="proj-browser">
+          <div class="proj-search-row">
+            <div class="proj-search-wrap">
+              <input id="project-search" type="text" placeholder="Projekt suchen (Name, ID, Tag) …" data-i18n-placeholder="source.search_placeholder" aria-label="Projekte durchsuchen" disabled />
+              <button type="button" id="btn-clear-project-search" class="proj-search-clear hidden" title="Suche leeren" aria-label="Suche leeren">×</button>
+            </div>
+            <button type="button" id="btn-refresh-projects" title="Projektliste aktualisieren" disabled>↻</button>
+          </div>
+          <div class="proj-filter-row">
+            <div class="proj-mode-pills" role="group" aria-label="Modus-Filter">
+              <button type="button" class="proj-filter-btn active" data-proj-mode="all" data-i18n="source.filter_all">Alle</button>
+              <button type="button" class="proj-filter-btn" data-proj-mode="document" data-i18n="source.filter_doc">Dokument</button>
+              <button type="button" class="proj-filter-btn" data-proj-mode="photo_parallax" data-i18n="source.filter_photo">Foto-3D</button>
+            </div>
+            <span id="project-count" class="proj-count">0 Projekte</span>
+          </div>
+          <div id="project-tag-filters" class="proj-tag-filters hidden" aria-label="Tag-Filter"></div>
+          <div id="project-list" class="proj-list" role="listbox" aria-label="Projekt-Übersicht">
+            <div class="proj-empty">Lade Projekte …</div>
+          </div>
+        </div>
+        <details id="project-manage-details">
+          <summary data-i18n="source.manage_summary">Projekt verwalten (Name, Tags, .zip, Löschen)</summary>
+          <div class="batch-body">
+            <div class="btn-grid">
+              <button type="button" id="btn-rename-project" data-i18n="source.btn_rename" disabled>Umbenennen</button>
+              <button type="button" id="btn-delete-project" class="danger-outline" data-i18n="source.btn_delete" disabled>Projekt löschen</button>
+            </div>
+            <div id="rename-project-row" class="inline-confirm hidden">
+              <input id="rename-project-input" type="text" placeholder="Neuer Projektname" />
+              <button type="button" id="btn-rename-confirm" class="primary">OK</button>
+              <button type="button" id="btn-rename-cancel">Abbrechen</button>
+            </div>
+            <div id="delete-project-row" class="inline-confirm hidden">
+              <span>Projekt wirklich löschen?</span>
+              <button type="button" id="btn-delete-confirm" class="danger-outline">Ja, löschen</button>
+              <button type="button" id="btn-delete-cancel">Abbrechen</button>
+            </div>
+            <div id="project-tags-editor" class="proj-tags-editor hidden">
+              <div class="proj-tags-editor-head">
+                <span data-i18n="source.tags_heading">Tags für aktives Projekt</span>
+              </div>
+              <div id="project-active-tags" class="proj-active-tags"></div>
+              <div class="proj-tag-add-row">
+                <input id="project-tag-input" type="text" placeholder="z. B. 1848, Ausstellung, Brief" data-i18n-placeholder="source.tags_placeholder" maxlength="40" />
+                <button type="button" id="btn-add-project-tag" data-i18n="source.tags_add">+ Tag</button>
+              </div>
+            </div>
+            <div class="btn-grid">
+              <button type="button" id="btn-bundle-export" data-i18n="source.btn_bundle_export" title="Komplettes Projekt als .zip-Paket für Transfer (z. B. Z8 ↔ Museum) herunterladen" disabled>Projekt sichern (.zip)</button>
+              <button type="button" id="btn-bundle-import" data-i18n="source.btn_bundle_import" title="Gesichertes Projekt-Paket (.zip) unter neuer ID lokal importieren" disabled>Projekt laden (.zip)</button>
+            </div>
+            <input id="bundle-import-file" type="file" accept=".zip,application/zip" class="hidden" />
+            <details id="new-project-details">
+              <summary>Mit eigenem Projektnamen hochladen …</summary>
+              <label>
+                Projektname
+                <input id="backend-project-name" type="text" placeholder="z. B. Siegel 1848" disabled />
+              </label>
+              <button type="button" id="btn-create-project" class="btn-block" disabled>Datei wählen &amp; anlegen</button>
+            </details>
+          </div>
         </details>
         <div id="stage-info-row" class="stage-info-row">
           <span id="stage-res-info">Kein Projekt aktiv</span>
@@ -1072,6 +1543,53 @@
         </div>
         <div id="project-checklist" class="checklist" aria-label="Projekt-Fortschritt"></div>
       </fieldset>
+
+      <details id="batch-queue-details" class="batch-details">
+        <summary data-i18n="source.batch_summary">Mehrere Bilder auf einmal (Stapelverarbeitung)</summary>
+        <div class="batch-body">
+          <p class="control-help">Mehrere Bilder im Stapel importieren und nacheinander automatisch durch Tiefe, optionale Auto-Freistellung, Vorlage und Video-Export laufen lassen.</p>
+          <input id="batch-files" type="file" accept="image/*" multiple class="hidden" />
+          <div class="btn-grid">
+            <button type="button" id="btn-batch-select" disabled>Bilder wählen …</button>
+            <button type="button" id="btn-batch-clear" disabled>Liste leeren</button>
+          </div>
+          <label>
+            Vorlage (bestimmt Modus &amp; Kamerafahrt)
+            <select id="batch-preset">
+              <option value="doc_flyover" selected>Dokument-Überflug (Dokument)</option>
+              <option value="siegel">Ausschnitt-Fokus (Dokument)</option>
+              <option value="pushin">Doku-Fahrt (Foto-3D)</option>
+              <option value="portrait_parallax">Porträt-Parallax (Foto-3D)</option>
+              <option value="living_photo">Lebendes Bild (Foto-3D)</option>
+              <option value="dolly_zoom">Tiefen-Sog / Dolly-Zoom (Foto-3D)</option>
+            </select>
+          </label>
+          <label class="row-inline">
+            <input id="batch-run-depth" type="checkbox" checked />
+            Tiefe automatisch berechnen
+          </label>
+          <label class="row-inline">
+            <input id="batch-run-segment" type="checkbox" />
+            Auto-Freistellung + Hintergrund füllen (für Foto-3D)
+          </label>
+          <label class="row-inline">
+            <input id="batch-run-export" type="checkbox" checked />
+            Direkt als Video exportieren (Einstellungen aus Tab 4)
+          </label>
+          <label>
+            Tags für alle Stapel-Projekte (optional, kommagetrennt)
+            <input id="batch-tags" type="text" placeholder="z. B. Bestand-1848, Stapel" />
+          </label>
+          <div id="batch-device-info" class="control-help">Batch-Gerät: wird ermittelt …</div>
+          <div class="btn-grid">
+            <button type="button" id="btn-batch-start" class="primary" disabled>Stapel starten</button>
+            <button type="button" id="btn-batch-cancel" disabled>Abbrechen</button>
+          </div>
+          <progress id="batch-progress" max="1" value="0" class="hidden"></progress>
+          <div id="batch-status" class="status-line"></div>
+          <div id="batch-queue-list" class="batch-queue-list hidden" aria-label="Stapel-Warteschlange"></div>
+        </div>
+      </details>
 
       <fieldset id="mode-fieldset">
         <legend>Darstellung &amp; Format</legend>
@@ -1166,6 +1684,12 @@
           <div class="tool-row">
             <button type="button" data-tool="depth_near" disabled>▲ Näher</button>
             <button type="button" data-tool="depth_far" disabled>▼ Weiter</button>
+            <button type="button" data-tool="depth_flatten" disabled>═ Ebnen</button>
+            <button type="button" data-tool="depth_smooth" disabled>≈ Glätten</button>
+          </div>
+          <div id="depth-flatten-row" class="tool-row" hidden>
+            <button type="button" data-tool="depth_pick" disabled title="Tiefenwert aus dem Bild aufnehmen (oder Alt+Klick)">💧 Pipette</button>
+            <span class="status-line" style="margin:0;align-self:center;">Ziel: <strong id="depth-target-val" class="mono">50 %</strong></span>
           </div>
           <label><span class="row"><span>Pinselgröße (px)</span><span id="depth-brush-size-val" class="mono">48</span></span>
             <input id="depth-brush-size" type="range" min="8" max="200" step="4" value="48" />
@@ -1176,11 +1700,12 @@
           <label><span class="row"><span>Tiefen-Ansicht (%)</span><span id="depth-overlay-opacity-val" class="mono">55</span></span>
             <input id="depth-overlay-opacity" type="range" min="0" max="100" step="5" value="55" />
           </label>
+          <button type="button" id="btn-depth-filter" class="btn-block" disabled title="Glättet Rauschen auf Flächen, erhält Objektkanten (Bilateral-Filter)">✨ Kanten-erhaltend glätten</button>
           <div class="tool-row">
             <button type="button" id="btn-depth-undo" disabled>↶ Strich zurück</button>
             <button type="button" id="btn-depth-reset" disabled>Original-Tiefe</button>
           </div>
-          <p class="control-help">Hell = näher, dunkel = weiter. Weich über Spiegel, Fenster oder Schrift malen.</p>
+          <p class="control-help">Hell = näher, dunkel = weiter. Mit „═ Ebnen“ + Pipette (oder Alt+Klick) gibst du Fassaden/Türmen eine gleichmäßige Tiefe ohne Stufen.</p>
         </div>
       </fieldset>
 
@@ -1198,7 +1723,7 @@
         <p id="bg-dirty-hint" class="control-help warning-box hidden">Die Maske wurde geändert – bitte den Hintergrund neu auffüllen.</p>
         <label class="row-inline">
           <input id="inpaint-hq" type="checkbox" />
-          Hohe Qualität (MAT / 2K, für große Flächen)
+          Extra sauber auffüllen (für große Flächen, etwas langsamer)
         </label>
         <div class="btn-with-tip">
           <button type="button" id="btn-run-inpaint" class="btn-block" disabled>3. Hintergrund auffüllen</button>
@@ -1262,6 +1787,17 @@
           </details>
           <button type="button" id="btn-delete-mask" class="btn-block" disabled>Maske &amp; Hintergrund entfernen</button>
         </details>
+
+        <details id="mid-layer-details">
+          <summary>+ 2. Motiv-Ebene (Mittelgrund)</summary>
+          <p class="control-help">Optional für 3-stufige Tiefe (Vordergrund → Mittelgrund → Hintergrund). Erst Vordergrund freistellen, dann hier z. B. ein Bauwerk auswählen und „Hintergrund auffüllen“ starten.</p>
+          <div id="mid-layer-status" class="status-line">Noch kein Mittelgrund freigestellt.</div>
+          <div class="tool-row">
+            <button type="button" id="btn-mid-select" disabled>Mittelgrund auswählen</button>
+            <button type="button" id="btn-mid-delete" class="danger-outline" disabled>Entfernen</button>
+          </div>
+          <div id="mid-mask-candidates" class="cand-row"></div>
+        </details>
       </fieldset>
 
       <button type="button" class="primary btn-block" data-goto-tab="focus">Weiter zu 2. Szene &amp; Kamera →</button>
@@ -1298,6 +1834,7 @@
             <button type="button" id="btn-swap-keyframes" title="Start- und End-Ansicht gegeneinander tauschen">Tauschen</button>
             <button type="button" id="btn-reset-view">Zurücksetzen</button>
           </div>
+          <button type="button" id="btn-auto-director" class="btn-block" title="Analysiert Hauptmotiv / Tiefenkarte und setzt Start- &amp; End-Kamera automatisch">🎬 Auto-Regisseur (aufs Motiv ausrichten)</button>
           <label>
             Bewegungsprofil
             <select id="cam-easing">
@@ -1348,7 +1885,7 @@
           <input id="highlight-always" type="checkbox" />
           Highlight/Abdunklung ab Start zeigen
         </label>
-        <label><span class="row"><span>Abheben (Z)</span><span id="val-lift" class="mono"></span></span>
+        <label><span class="row"><span>Schwebehöhe</span><span id="val-lift" class="mono"></span></span>
           <input id="cut-lift" type="range" min="0.00" max="0.22" step="0.005" value="0.09" />
         </label>
         <label><span class="row"><span>Abdunklung außen</span><span id="dim-mode-hint" style="font-size: 12px; color: var(--muted);"></span><span id="val-dim" class="mono"></span></span>
@@ -1411,7 +1948,7 @@
           </label>
           <label class="row-inline">
             <input id="hw-use-mask-override" type="checkbox" />
-            Manuelle Maske nutzen (Bleed-through-Korrektur)
+            Eigene Maske nutzen (bei durchscheinender Rückseite)
           </label>
           <p class="control-help">Nach Änderungen an Empfindlichkeit, Winkel oder Ausschnitt erneut „Tinte &amp; Papier analysieren“ klicken.</p>
         </details>
@@ -1507,7 +2044,7 @@
 
       <section id="tab-look" class="tab-panel hidden">
         <fieldset>
-          <legend>Optik &amp; Look</legend>
+          <legend data-i18n="look.legend_look">Optik &amp; Look</legend>
           <label>
             Historischer Look
             <select id="look-preset">
@@ -1530,25 +2067,55 @@
             <input id="handheld" type="checkbox" checked />
             Dezentes Kamera-Atmen
           </label>
-          <label class="row-inline">
-            <input id="atmosphere-enabled" type="checkbox" />
-            3D-Atmosphäre (Staubpartikel &amp; Lichtschein)
-          </label>
-          <div id="atmosphere-controls" class="caption-fields hidden">
-            <label><span class="row"><span>Atmosphäre-Stärke</span><span id="val-atmo" class="mono">45 %</span></span>
-              <input id="atmosphere-amount" type="range" min="0.10" max="1.00" step="0.05" value="0.45" />
-            </label>
-          </div>
+          <details id="look-cinema-details">
+            <summary>Erweiterte Kino-Effekte (Schärfe, Licht, Staub)</summary>
+            <div class="batch-body">
+              <label class="row-inline">
+                <input id="rack-focus-enabled" type="checkbox" />
+                Schärfe wandern lassen (Vorder- ↔ Hintergrund)
+              </label>
+              <div id="rack-focus-controls" class="hidden" style="display:flex;flex-direction:column;gap:6px;padding-left:8px;border-left:2px solid var(--border);">
+                <label><span class="row"><span>Start-Fokus (Fern → Nah)</span><span id="val-rack-start" class="mono">80 %</span></span>
+                  <input id="rack-focus-start" type="range" min="0" max="1" step="0.02" value="0.80" />
+                </label>
+                <label><span class="row"><span>End-Fokus (Fern → Nah)</span><span id="val-rack-end" class="mono">20 %</span></span>
+                  <input id="rack-focus-end" type="range" min="0" max="1" step="0.02" value="0.20" />
+                </label>
+                <label><span class="row"><span>Unschärfe-Stärke</span><span id="val-rack-strength" class="mono">56 %</span></span>
+                  <input id="rack-focus-strength" type="range" min="0.002" max="0.025" step="0.001" value="0.014" />
+                </label>
+                <button type="button" id="btn-rack-focus-swap">⇄ Start / Ende tauschen</button>
+              </div>
+              <label class="row-inline">
+                <input id="atmosphere-enabled" type="checkbox" />
+                3D-Atmosphäre (Staubpartikel &amp; Lichtschein)
+              </label>
+              <div id="atmosphere-controls" class="caption-fields hidden">
+                <label><span class="row"><span>Atmosphäre-Stärke</span><span id="val-atmo" class="mono">45 %</span></span>
+                  <input id="atmosphere-amount" type="range" min="0.10" max="1.00" step="0.05" value="0.45" />
+                </label>
+              </div>
+              <label><span class="row"><span>Wandernder Lichtschein</span><span id="val-relight" class="mono">0 %</span></span>
+                <input id="relight-amount" type="range" min="0.00" max="1.00" step="0.05" value="0.00" />
+              </label>
+              <label><span class="row"><span>Weicher Schatten hinter dem Motiv</span><span id="val-layer-shadow" class="mono">0 %</span></span>
+                <input id="layer-shadow-amount" type="range" min="0.00" max="1.00" step="0.05" value="0.00" />
+              </label>
+            </div>
+          </details>
         </fieldset>
 
-        <fieldset id="panel-compare">
-          <legend>Vorher / Nachher (Damals &amp; Heute)</legend>
+        <details id="panel-compare" class="doc-module">
+          <summary>
+            <span class="doc-module-title" data-i18n="look.legend_compare">Vorher / Nachher (Damals &amp; Heute)</span>
+            <span id="badge-compare" class="module-badge hidden">Aktiv</span>
+          </summary>
           <input id="compare-file-input" type="file" accept="image/*" class="hidden" />
           <div class="btn-row">
             <button type="button" id="btn-compare-upload">Vergleichsbild wählen …</button>
             <button type="button" id="btn-compare-delete" class="hidden">Entfernen</button>
           </div>
-          <p id="compare-status" class="control-help">Zweites deckungsgleiches Bild (z. B. Heute / nach Restaurierung) für Vorher/Nachher-Wipe laden.</p>
+          <p id="compare-status" class="control-help">Zweites deckungsgleiches Bild (z. B. Heute / nach Restaurierung) für Vorher/Nachher-Vergleich laden.</p>
           <div id="compare-controls" class="caption-fields hidden">
             <label class="row-inline">
               <input id="compare-enabled" type="checkbox" />
@@ -1586,29 +2153,57 @@
               </label>
             </div>
           </div>
-        </fieldset>
+        </details>
 
-        <fieldset id="panel-caption">
-          <legend>Titel &amp; Bildnachweis (Bauchbinde)</legend>
+        <details id="panel-caption" class="doc-module">
+          <summary>
+            <span class="doc-module-title" data-i18n="look.legend_caption">Titel &amp; Bildnachweis (Bauchbinde)</span>
+            <span id="badge-caption" class="module-badge hidden">Aktiv</span>
+          </summary>
           <label class="row-inline">
             <input id="caption-enabled" type="checkbox" />
-            Bauchbinde / Bildnachweis einblenden
+            <span data-i18n="look.caption_enable">Bauchbinde / Bildnachweis einblenden</span>
           </label>
           <div id="caption-fields" class="caption-fields hidden">
             <label>
-              Titel
+              <span data-i18n="look.caption_title">Titel (DE)</span>
               <input id="caption-title" type="text" maxlength="120" placeholder="z. B. Urkunde von 1848" />
             </label>
             <label>
-              Untertitel / Jahr
+              <span data-i18n="look.caption_subtitle">Untertitel / Jahr (DE)</span>
               <input id="caption-subtitle" type="text" maxlength="140" placeholder="z. B. Stadtarchiv, 18. März 1848" />
             </label>
             <label>
-              Quellenangabe / Bildnachweis
+              <span data-i18n="look.caption_credit">Quellenangabe / Bildnachweis (DE)</span>
               <input id="caption-credit" type="text" maxlength="140" placeholder="z. B. Sammlung Historisches Museum" />
             </label>
+            <label class="row-inline">
+              <input id="caption-en-enabled" type="checkbox" />
+              <span data-i18n="look.caption_en_enable">Zweitsprache Englisch (EN) hinzufügen</span>
+            </label>
+            <div id="caption-en-fields" class="caption-en-fields hidden">
+              <div class="caption-lang-bar">
+                <span data-i18n="look.caption_preview_lang">Vorschau-Sprache</span>
+                <div class="proj-mode-pills" role="group" aria-label="Bauchbinden-Vorschau-Sprache">
+                  <button type="button" class="proj-filter-btn active" data-caption-preview-lang="de">DE</button>
+                  <button type="button" class="proj-filter-btn" data-caption-preview-lang="en">EN</button>
+                </div>
+              </div>
+              <label>
+                <span data-i18n="look.caption_title_en">Titel (EN)</span>
+                <input id="caption-title-en" type="text" maxlength="120" placeholder="e.g. Charter of 1848" />
+              </label>
+              <label>
+                <span data-i18n="look.caption_subtitle_en">Untertitel / Jahr (EN)</span>
+                <input id="caption-subtitle-en" type="text" maxlength="140" placeholder="e.g. Municipal Archive, March 18, 1848" />
+              </label>
+              <label>
+                <span data-i18n="look.caption_credit_en">Quellenangabe / Credit (EN)</span>
+                <input id="caption-credit-en" type="text" maxlength="140" placeholder="e.g. Historical Museum Collection" />
+              </label>
+            </div>
             <label>
-              Position
+              <span data-i18n="look.caption_position">Position</span>
               <select id="caption-position">
                 <option value="bottom_left" selected>Unten links</option>
                 <option value="bottom_center">Unten zentriert</option>
@@ -1626,7 +2221,7 @@
               </label>
             </div>
           </div>
-        </fieldset>
+        </details>
 
         <fieldset>
           <legend>Timing &amp; Schleife</legend>
@@ -1664,6 +2259,38 @@
             </div>
             <p id="export-loop-summary" class="control-help"></p>
           </div>
+          <details id="timing-fades-details">
+            <summary>Pausen &amp; Ein-/Ausblenden (Blenden)</summary>
+            <div class="batch-body">
+              <div class="btn-grid">
+                <label>
+                  Start-Pause (Sek.)
+                  <input id="hold-start-sec" type="number" min="0" max="5" step="0.2" value="0" />
+                </label>
+                <label>
+                  End-Pause (Sek.)
+                  <input id="hold-end-sec" type="number" min="0" max="5" step="0.2" value="0" />
+                </label>
+              </div>
+              <div class="btn-grid">
+                <label>
+                  Einblenden (Sek.)
+                  <input id="fade-in-sec" type="number" min="0" max="4" step="0.2" value="0" />
+                </label>
+                <label>
+                  Ausblenden (Sek.)
+                  <input id="fade-out-sec" type="number" min="0" max="4" step="0.2" value="0" />
+                </label>
+              </div>
+              <label class="row">
+                <span>Blendenfarbe</span>
+                <select id="fade-color" style="width: 112px;">
+                  <option value="black" selected>Schwarz</option>
+                  <option value="white">Weiß</option>
+                </select>
+              </label>
+            </div>
+          </details>
         </fieldset>
         <button type="button" class="primary btn-block" data-goto-tab="export">Weiter zu 4. Export →</button>
       </section>
@@ -1740,9 +2367,16 @@
             </label>
             <p class="control-help">Kleinerer Wert = höhere Qualität, größere Datei (18–24 üblich).</p>
           </details>
+          <div id="export-bilingual-wrap" class="hidden">
+            <label class="row-inline">
+              <input id="export-bilingual" type="checkbox" checked />
+              <span data-i18n="export.bilingual_check">Beide Sprachen exportieren (_de.mp4 + _en.mp4)</span>
+            </label>
+            <p id="export-bilingual-hint" class="control-help">Erzeugt automatisch beide Sprachfassungen mit DE- und EN-Bauchbinde in exports/.</p>
+          </div>
           <div class="btn-grid">
-            <button type="button" class="primary" id="btn-export-video" disabled>Video exportieren</button>
-            <button type="button" id="btn-cancel-export" disabled>Abbrechen</button>
+            <button type="button" class="primary" id="btn-export-video" data-i18n="export.btn_export" disabled>Video exportieren</button>
+            <button type="button" id="btn-cancel-export" data-i18n="export.btn_cancel" disabled>Abbrechen</button>
           </div>
           <progress id="export-progress" max="1" value="0"></progress>
           <div id="export-status" class="status-line"></div>
@@ -1757,8 +2391,62 @@
           </div>
         </fieldset>
 
+        <details id="sequence-builder-details">
+          <summary data-i18n="export.seq_summary">Mehrere Videos verbinden (+ Musik/Ton)</summary>
+          <p class="control-help">2–6 fertige Export-Videos per Überblendung und optionaler lokaler Audiospur zu einem Ausstellungs-Clip verbinden.</p>
+          <div class="seq-add-row">
+            <select id="seq-clip-select" aria-label="Export-Clip auswählen">
+              <option value="">— Keine Export-Videos —</option>
+            </select>
+            <button type="button" id="btn-seq-add" disabled>+ Clip</button>
+          </div>
+          <div id="seq-clips-list" class="exports-list">
+            <div class="status-line">Mindestens 2 Clips hinzufügen.</div>
+          </div>
+          <div class="btn-grid">
+            <label>
+              Übergang
+              <select id="seq-transition-type">
+                <option value="fade" selected>Überblendung (Fade)</option>
+                <option value="dissolve">Weich (Dissolve)</option>
+                <option value="fadeblack">Schwarzblende</option>
+                <option value="wipeleft">Wischblende</option>
+                <option value="slideleft">Schieben</option>
+                <option value="cut">Harter Schnitt</option>
+              </select>
+            </label>
+            <label>
+              Übergang (Sek.)
+              <input id="seq-transition-sec" type="number" min="0" max="3" step="0.1" value="0.8" />
+            </label>
+          </div>
+          <label>
+            Audiospur (optional, .mp3/.wav)
+            <div class="seq-add-row">
+              <input id="seq-audio-file" type="file" accept=".mp3,.wav,.m4a,.ogg,.aac,.flac,audio/*" />
+              <button type="button" id="btn-seq-audio-clear" title="Audiodatei entfernen" disabled>×</button>
+            </div>
+          </label>
+          <div class="btn-grid">
+            <label>
+              Audio Fade-in (s)
+              <input id="seq-audio-fade-in" type="number" min="0" max="10" step="0.1" value="1.0" />
+            </label>
+            <label>
+              Audio Fade-out (s)
+              <input id="seq-audio-fade-out" type="number" min="0" max="10" step="0.1" value="1.5" />
+            </label>
+          </div>
+          <label>
+            Titel (Dateiname)
+            <input id="seq-title" type="text" value="sequenz" maxlength="32" placeholder="z. B. ausstellung_teil1" />
+          </label>
+          <button type="button" class="primary btn-block" id="btn-build-sequence" disabled>Sequenz erstellen</button>
+          <div id="seq-status" class="status-line"></div>
+        </details>
+
         <details id="project-backup-details">
-          <summary>Projekt sichern &amp; Backup (project.json)</summary>
+          <summary data-i18n="export.backup_summary">Einstellungen sichern (Backup)</summary>
           <button type="button" id="btn-save-project" class="btn-block" disabled>Änderungen auf Server speichern</button>
           <button type="button" id="btn-export-json" class="btn-block">Einstellungen als Datei laden (project.json)</button>
           <p class="control-help">Speichert alle Einstellungen als Backup-Datei auf dem Rechner – funktioniert auch ohne Server.</p>
@@ -1804,7 +2492,10 @@
           <input id="loop" type="checkbox" checked /> Loop
         </label>
         <button type="button" id="btn-scrub-start" class="scrub-end-btn" title="Zum Start (0 %) springen">Start</button>
-        <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" />
+        <div class="scrub-track-wrap">
+          <div id="mini-timeline" class="mini-timeline" title="Zeitleiste: Klicken zum Springen, Ränder ziehen für Bauchbinde / Vergleich"></div>
+          <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" />
+        </div>
         <button type="button" id="btn-scrub-end" class="scrub-end-btn" title="Zum Ende (100 %) springen">Ende</button>
         <span id="time-readout" class="mono">0.0 s</span>
         <span class="transport-dur-wrap" title="Clip-Dauer in Sekunden (synchron zu Tab 3)">

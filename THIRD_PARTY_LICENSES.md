@@ -24,7 +24,8 @@ Keine externen CDNs, Webfonts oder Cloud-Skripte.
 | **Uvicorn** | BSD-3-Clause | Copyright © Encode OSS Ltd. | `.venv` (`requirements-base.txt`) | ASGI-Webserver für das lokale Backend |
 | **PyTorch & TorchVision** | BSD-3-Clause | Copyright © Meta Platforms, Inc. & PyTorch Contributors | `.venv` (`requirements-ai.txt`) | CUDA-/CPU-Inferenz (DA3, SAM 2.1) mit nativer PyTorch-SDPA |
 | **OpenCV (`opencv-python-headless`)** | Apache-2.0 / MIT (Wrapper) | Copyright © OpenCV Team & Contributors | `.venv` (`requirements-base.txt`) | Bildverarbeitung, Masken-Morphologie, Inpainting-Fallback, Brief-Analyse |
-| **ONNX Runtime (`onnxruntime` / `onnxruntime-gpu`)** | MIT | Copyright © Microsoft Corporation | `.venv` (optional / KI-Setup) | Lokale ONNX-Inferenz für LaMa, BiRefNet, MAT und Upscaler |
+| **ONNX Runtime (`onnxruntime` / `onnxruntime-gpu`)** | MIT | Copyright © Microsoft Corporation | `.venv` (`requirements-ai.txt`) | Lokale ONNX-Inferenz für LaMa, BiRefNet, MAT und Upscaler |
+| **Spandrel & `spandrel-extra-arches`** | MIT (Core) / architekturabhängige Zusatzlizenzen (`extra-arches`) | Copyright © chaiNNer-org & Spandrel Contributors | `.venv` (`requirements-ai.txt`) | Sicheres Laden lokaler PyTorch-/Safetensors-Modelle (insb. `MAT_Places512_G_fp16.safetensors`) |
 | **Pillow (PIL Fork)** | MIT-CMU (HPND) | Copyright © 1997–2011 Secret Labs AB; © 2010–2025 Jeffrey A. Clark & Contributors | `.venv` (`requirements-base.txt`) | Bild-Import, EXIF-Orientierung, 16-Bit-PNGs, Masken-Pinsel, Lanczos-Fallback |
 | **NumPy** | BSD-3-Clause | Copyright © 2005–2025 NumPy Developers | `.venv` (`requirements-base.txt`) | Numerische Bild-, Tiefen- und Masken-Berechnung |
 | **PyYAML** | MIT | Copyright © 2017–2025 Ingy döt Net & Kirill Simonov | `.venv` (`requirements-base.txt`) | Einlesen der Geräteprofile (`config/profiles.yaml`) |
@@ -44,7 +45,7 @@ Keine externen CDNs, Webfonts oder Cloud-Skripte.
 | --- | --- | --- | --- | --- |
 | **Depth Anything 3 (`DA3MONO-LARGE`)** | Apache-2.0 | Copyright © ByteDance Seed / Depth Anything Authors | `third_party/depth-anything-3/` · `models/da3/` | Monokulare 16-Bit-Tiefenschätzung für den 3D-Parallax-Modus |
 | **Segment Anything 2.1 (`SAM 2.1`)** | Apache-2.0 | Copyright © Meta Platforms, Inc. and affiliates | `third_party/sam2/` · `models/sam2/` | Interaktive Objekt-Segmentierung per Rahmen und Punkten |
-| **LaMa (Large Mask Inpainting)** | Apache-2.0 | Copyright © 2021 Samsung AI Center Moscow (Roman Suvorov et al.) | `models/lama/` (ONNX) | Schnelles Offline-Inpainting hinter freigestellten Motiven |
+| **LaMa (Large Mask Inpainting)** | Apache-2.0 | Copyright © 2021 Samsung AI Center Moscow (Roman Suvorov et al.) | `models/lama/` (ONNX / TorchScript) | Schnelles Offline-Inpainting hinter freigestellten Motiven |
 | **BiRefNet (Bilateral Reference Network)** | MIT | Copyright © 2024 Peng Zheng et al. | `models/birefnet/` (ONNX) | 1-Klick-Hauptmotiv-Erkennung mit weichem Alpha-Matting |
-| **MAT (Mask-Aware Transformer)** | MIT (Code) / Gewichte gem. Quellenlizenz | Copyright © 2022 Wenbo Li et al. (CUHK / SenseTime) | `models/mat/` (ONNX, optional) | Optionales 2K-HQ-Inpainting für große Hintergrundflächen *(bei kommerzieller Nutzung Lizenz der eingesetzten Trainingsgewichte prüfen)* |
+| **MAT (Mask-Aware Transformer)** | MIT (Code) / Gewichte gem. Quellenlizenz (NVIDIA / Places2) | Copyright © 2022 Wenbo Li et al. (CUHK / SenseTime) | `models/mat/` (Safetensors via Spandrel oder ONNX, optional) | Optionales 2K-HQ-Inpainting für große Hintergrundflächen *(bei kommerzieller Nutzung Lizenz der eingesetzten Trainingsgewichte prüfen)* |
 | **Optionaler Archiv-Upscaler** (ONNX, z. B. Real-ESRGAN / SwinIR) | BSD-3-Clause / Apache-2.0 (modellabhängig) | Jeweilige Modell-Autoren (Fallback: Pillow Lanczos ohne Gewichte) | `models/upscale/` (optional) | Optionale 2×-Schärfung kleiner historischer Scans für die Bühne |

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-12-29",
+  "updated": "2026-12-31",
   "notes": [
     "docu-motion arbeitet vollständig offline. Es werden keine Bild- oder Projektdaten an externe Server oder Cloud-Dienste übertragen.",
     "Diese Übersicht dokumentiert alle im Projekt eingesetzten Drittanbieter-Bibliotheken, System-Werkzeuge und lokalen KI-Modelle. Maßgeblich sind stets die Original-Lizenztexte in den jeweiligen Paketen bzw. Modell-Ordnern.",
@@ -58,8 +58,16 @@
           "name": "ONNX Runtime (onnxruntime / onnxruntime-gpu)",
           "license": "MIT",
           "copyright": "Copyright © Microsoft Corporation",
-          "location": "Python venv (optional / KI-Setup)",
+          "location": "Python venv (requirements-ai.txt)",
           "usage": "Lokale ONNX-Inferenz für LaMa, BiRefNet, MAT und den optionalen 2×-Upscaler."
+        },
+        {
+          "name": "Spandrel & spandrel-extra-arches",
+          "license": "MIT (Core) / architekturabhängige Zusatzlizenzen (extra-arches)",
+          "copyright": "Copyright © chaiNNer-org & Spandrel Contributors",
+          "location": "Python venv (requirements-ai.txt)",
+          "usage": "Sicheres Laden lokaler PyTorch-/Safetensors-Modelle (insb. MAT_Places512_G_fp16.safetensors).",
+          "note": "spandrel-extra-arches enthält u. a. die MAT-Architektur mit eigener Quellenlizenz (nicht-kommerzielle/NVIDIA-Bedingungen beachten)."
         },
         {
           "name": "Pillow (PIL Fork)",
@@ -129,7 +137,7 @@
           "name": "LaMa (Large Mask Inpainting)",
           "license": "Apache-2.0",
           "copyright": "Copyright © 2021 Samsung AI Center Moscow (Roman Suvorov et al.)",
-          "location": "models/lama/ (ONNX)",
+          "location": "models/lama/ (ONNX / TorchScript)",
           "usage": "Schnelles Offline-Inpainting zum Auffüllen des Hintergrunds hinter freigestellten Motiven."
         },
         {
@@ -141,11 +149,11 @@
         },
         {
           "name": "MAT (Mask-Aware Transformer)",
-          "license": "MIT (Code) / Modellgewichte gem. Quellenlizenz",
+          "license": "MIT (Code) / Gewichte gem. Quellenlizenz (NVIDIA / Places2)",
           "copyright": "Copyright © 2022 Wenbo Li et al. (CUHK / SenseTime)",
-          "location": "models/mat/ (ONNX, optional)",
+          "location": "models/mat/ (Safetensors via Spandrel oder ONNX, optional)",
           "usage": "Optionales 2K-HQ-Inpainting für große verdeckte Hintergrundflächen.",
-          "note": "Bei kommerzieller Nutzung Lizenzbedingungen der jeweils eingesetzten MAT-Trainingsgewichte (z. B. Places2) prüfen."
+          "note": "Bei kommerzieller Nutzung Lizenzbedingungen der jeweils eingesetzten MAT-Trainingsgewichte (z. B. Places2 / NVIDIA Source Code License) prüfen."
         },
         {
           "name": "Optionaler Archiv-Upscaler (ONNX, z. B. Real-ESRGAN / SwinIR)",

@@ -89,7 +89,7 @@ export const HELP_SECTIONS = [
       },
       {
         q: 'Doppelkonturen oder Geisterbilder hinter dem Motiv',
-        a: 'Nach jeder Änderung an der Maske muss „3. Hintergrund auffüllen“ erneut ausgeführt werden. Bei großen freigestellten Motiven die Option „Hohe Qualität (MAT / 2K)“ aktivieren oder unter „Erweiterte Füll-Optionen“ den Füllbereich um einige Pixel erweitern.'
+        a: 'Nach jeder Änderung an der Maske muss „3. Hintergrund auffüllen“ erneut ausgeführt werden. Bei großen freigestellten Motiven die Option „Extra sauber auffüllen“ aktivieren oder unter „Erweiterte Füll-Optionen“ den Füllbereich um einige Pixel erweitern.'
       },
       {
         q: 'Ruckelfreier Loop für Ausstellungsmonitore',
@@ -101,7 +101,15 @@ export const HELP_SECTIONS = [
       },
       {
         q: 'Durchscheinende Rückseitenschrift bei „Brief entsteht“',
-        a: 'Reduziere in Tab 2 die „Tinten-Empfindlichkeit“ und klicke erneut auf „Tinte & Papier analysieren“. Bei starken Flecken kannst du störende Bereiche im Auswahl-Modus wegmaskieren und „Manuelle Maske nutzen“ aktivieren.'
+        a: 'Reduziere in Tab 2 die „Tinten-Empfindlichkeit“ und klicke erneut auf „Tinte & Papier analysieren“. Bei starken Flecken kannst du störende Bereiche im Auswahl-Modus wegmaskieren und „Eigene Maske nutzen“ aktivieren.'
+      },
+      {
+        q: 'Einzelne Gebäude, Spiegel oder Fenster wirken im 3D-Foto verzerrt',
+        a: 'Öffne in Tab 1 „Tiefenkarte korrigieren (Pinsel)“. Mit „═ Ebnen“ und der Pipette (oder Alt+Klick) gibst du Fassaden oder Türmen eine gleichmäßige Tiefe ohne Stufen; „Kanten-erhaltend glätten“ beruhigt unruhige Flächen.'
+      },
+      {
+        q: 'Viele Archiv-Scans auf einmal verarbeiten oder zweisprachig (DE/EN) ausgeben',
+        a: 'Für ganze Bilderserien nutze in Tab 1 „Mehrere Bilder auf einmal (Stapelverarbeitung)“. Für Ausstellungen mit deutscher und englischer Bauchbinde aktiviere in Tab 3 unter „Titel & Bildnachweis“ die Zweitsprache Englisch – in Tab 4 erscheint dann automatisch die Option für beide Sprachdateien (_de.mp4 + _en.mp4).'
       },
       {
         q: 'Video-Export dauert lange oder bricht ab',
@@ -135,6 +143,10 @@ export const HELP_SECTIONS = [
       {
         q: 'Safe-Frame (gestrichelter Rahmen auf der Bühne)',
         a: 'Zeigt exakt den Bildausschnitt des gewählten Video-Formats (16:9, 9:16 oder 1:1), der später im MP4-Export sichtbar ist.'
+      },
+      {
+        q: 'Auto-Regisseur (Tab 2)',
+        a: 'Richtet Start- und End-Kamera mit einem Klick automatisch auf das erkannte Hauptmotiv aus – ideal als schneller Ausgangspunkt bei Hoch- oder Querformat-Fotos.'
       }
     ]
   },

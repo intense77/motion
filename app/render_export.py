@@ -22,6 +22,51 @@ from typing import Any, Optional, Sequence
 # Erlaubte Encoder-Ziele (siehe app.hardware.INTERESTING_ENCODERS)
 _NVENC_ENCODERS = ("h264_nvenc", "hevc_nvenc", "av1_nvenc")
 
+# Erlaubte xfade-Übergänge für den Mini-Sequenz-Builder (12.4)
+SEQUENCE_TRANSITIONS = (
+    "fade",
+    "dissolve",
+    "fadeblack",
+    "wipeleft",
+    "wiperight",
+    "slideleft",
+    "slideright",
+    "smoothleft",
+    "smoothright",
+)
+
+
+def _build_video_encoder_args(encoder: str, crf_or_cq: int) -> list[str]:
+    """Encoder-spezifische ffmpeg-Video-Argumente sauber abbilden."""
+    if encoder in _NVENC_ENCODERS:
+        return [
+            "-c:v", encoder,
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            "-preset", "p4",
+            "-cq", str(int(crf_or_cq)),
+        ]
+    if encoder == "libx264":
+        return [
+            "-c:v", "libx264",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            "-preset", "medium",
+            "-crf", str(int(crf_or_cq)),
+        ]
+    if encoder == "prores_ks":
+        # prores_ks kennt kein -crf/-cq; -q:v ist das entsprechende Qualitätsargument.
+        return [
+            "-c:v", "prores_ks",
+            "-profile:v", "3",
+            "-pix_fmt", "yuv422p10le",
+            "-q:v", str(int(crf_or_cq)),
+        ]
+    raise ValueError(
+        f"Nicht unterstützter Encoder '{encoder}'. "
+        f"Erlaubt: h264_nvenc, hevc_nvenc, av1_nvenc, libx264, prores_ks."
+    )
+
 
 def _default_encoder() -> str:
     """Standard-Encoder aus dem aufgelösten Profil (fallback_encoder als Safety-Netz)."""
@@ -66,34 +111,7 @@ class FrameVideoExporter:
 
     def _encoder_args(self, encoder: str) -> list[str]:
         """Encoder-spezifische ffmpeg-Argumente sauber abbilden."""
-        if encoder in _NVENC_ENCODERS:
-            return [
-                "-c:v", encoder,
-                "-pix_fmt", "yuv420p",
-                "-movflags", "+faststart",
-                "-preset", "p4",
-                "-cq", str(self.crf_or_cq),
-            ]
-        if encoder == "libx264":
-            return [
-                "-c:v", "libx264",
-                "-pix_fmt", "yuv420p",
-                "-movflags", "+faststart",
-                "-preset", "medium",
-                "-crf", str(self.crf_or_cq),
-            ]
-        if encoder == "prores_ks":
-            # prores_ks kennt kein -crf/-cq; -q:v ist das entsprechende Qualitätsargument.
-            return [
-                "-c:v", "prores_ks",
-                "-profile:v", "3",
-                "-pix_fmt", "yuv422p10le",
-                "-q:v", str(self.crf_or_cq),
-            ]
-        raise ValueError(
-            f"Nicht unterstützter Encoder '{encoder}'. "
-            f"Erlaubt: h264_nvenc, hevc_nvenc, av1_nvenc, libx264, prores_ks."
-        )
+        return _build_video_encoder_args(encoder, self.crf_or_cq)
 
     def _output_container(self, encoder: str) -> Path:
         """MOV für ProRes, MP4 für alle anderen Encoder."""
@@ -379,6 +397,260 @@ def encode_frame_dir(
         "frames": frames,
         "loop_mode": loop_mode,
         "loop_count": loop_count,
+    }
+
+
+# ------------------------------------------------------- Sequenz-Builder (12.4)
+
+def _parse_rate(rate_str: str) -> float:
+    """ffprobe-Framerate wie '25/1' oder '30000/1001' sicher in float umrechnen."""
+    if not rate_str or rate_str == "0/0":
+        return 0.0
+    if "/" in rate_str:
+        num_s, den_s = rate_str.split("/", 1)
+        try:
+            num, den = float(num_s), float(den_s)
+            return num / den if den > 0 else 0.0
+        except ValueError:
+            return 0.0
+    try:
+        return float(rate_str)
+    except ValueError:
+        return 0.0
+
+
+def _probe_media_info(path: Path) -> dict[str, Any]:
+    """Dauer, Auflösung, FPS und Stream-Typen per ffprobe auslesen."""
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-print_format", "json",
+        "-show_format", "-show_streams",
+        str(path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except FileNotFoundError as exc:
+        raise RuntimeError("ffprobe nicht gefunden – bitte ffmpeg installieren.") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe fehlgeschlagen für '{path.name}': {proc.stderr.strip()}")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Ungültige ffprobe-Ausgabe für '{path.name}'.") from exc
+
+    streams = data.get("streams") or []
+    fmt = data.get("format") or {}
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+
+    def _float_or_zero(val: Any) -> float:
+        try:
+            v = float(val)
+            return v if v > 0 else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    dur = 0.0
+    if v_stream is not None:
+        dur = _float_or_zero(v_stream.get("duration"))
+    if dur <= 0.0 and a_stream is not None:
+        dur = _float_or_zero(a_stream.get("duration"))
+    if dur <= 0.0:
+        dur = _float_or_zero(fmt.get("duration"))
+
+    width = int(v_stream.get("width") or 0) if v_stream else 0
+    height = int(v_stream.get("height") or 0) if v_stream else 0
+    fps = 0.0
+    if v_stream is not None:
+        fps = _parse_rate(str(v_stream.get("avg_frame_rate") or ""))
+        if fps <= 0.0:
+            fps = _parse_rate(str(v_stream.get("r_frame_rate") or ""))
+
+    return {
+        "duration": dur,
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "has_video": v_stream is not None,
+        "has_audio": a_stream is not None,
+    }
+
+
+def build_video_sequence(
+    clip_paths: Sequence[str | Path],
+    output_path: str | Path,
+    transition_sec: float = 0.8,
+    transition_type: str = "fade",
+    audio_path: Optional[str | Path] = None,
+    audio_fade_in_sec: float = 1.0,
+    audio_fade_out_sec: float = 1.5,
+    audio_volume: float = 1.0,
+    encoder: Optional[str] = None,
+    crf_or_cq: int = 20,
+    fallback_encoder: str = "libx264",
+) -> dict[str, Any]:
+    """2–6 exportierte Clips per FFmpeg xfade + optionalem Audio kombinieren.
+
+    Clips mit unterschiedlicher Auflösung/Bildrate werden automatisch auf das
+    Format des ersten Clips normalisiert (Letterbox/Pillarbox, einheitliche
+    Timebase). Bei NVENC-Fehler greift ein einmaliger Fallback auf
+    ``fallback_encoder``.
+    """
+    paths = [Path(p) for p in clip_paths]
+    if not (2 <= len(paths) <= 6):
+        raise ValueError("Sequenz benötigt zwischen 2 und 6 Clips.")
+
+    t_sec = max(0.0, min(3.0, float(transition_sec)))
+    t_type = str(transition_type or "fade").strip().lower()
+    if t_type in ("cut", "none"):
+        t_sec = 0.0
+        t_type = "cut"
+    elif t_type not in SEQUENCE_TRANSITIONS:
+        raise ValueError(
+            f"Unbekannter Übergang '{t_type}'. Erlaubt: cut, {', '.join(SEQUENCE_TRANSITIONS)}."
+        )
+
+    infos: list[dict[str, Any]] = []
+    for p in paths:
+        if not p.is_file():
+            raise FileNotFoundError(f"Clip nicht gefunden: {p.name}")
+        info = _probe_media_info(p)
+        if not info["has_video"] or info["duration"] <= 0.0 or info["width"] <= 0 or info["height"] <= 0:
+            raise ValueError(f"Ungültiger Video-Clip: {p.name}")
+        infos.append(info)
+
+    # Zielformat aus Clip 0 (gerade Pixelmaße für yuv420p sicherstellen)
+    target_w = max(2, infos[0]["width"] - (infos[0]["width"] % 2))
+    target_h = max(2, infos[0]["height"] - (infos[0]["height"] % 2))
+    raw_fps = infos[0]["fps"] if infos[0]["fps"] > 0 else 25.0
+    target_fps = max(10, min(60, int(round(raw_fps))))
+
+    audio_file: Optional[Path] = None
+    audio_dur = 0.0
+    if audio_path is not None:
+        audio_file = Path(audio_path)
+        if not audio_file.is_file():
+            raise FileNotFoundError(f"Audiodatei nicht gefunden: {audio_file.name}")
+        a_info = _probe_media_info(audio_file)
+        if not a_info["has_audio"] or a_info["duration"] <= 0.0:
+            raise ValueError(f"Datei enthält keine gültige Audiospur: {audio_file.name}")
+        audio_dur = a_info["duration"]
+
+    # Filtergraph aufbauen
+    filters: list[str] = []
+    n = len(paths)
+    for i in range(n):
+        filters.append(
+            f"[{i}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,"
+            f"fps={target_fps},format=yuv420p,setsar=1,settb=AVTB,setpts=PTS-STARTPTS[v{i}]"
+        )
+
+    durations = [info["duration"] for info in infos]
+    if t_sec <= 0.01:
+        concat_in = "".join(f"[v{i}]" for i in range(n))
+        filters.append(f"{concat_in}concat=n={n}:v=1:a=0[vout]")
+        total_dur = sum(durations)
+    else:
+        prev_label = "v0"
+        total_dur = durations[0]
+        for i in range(1, n):
+            t_eff = min(t_sec, durations[i - 1] * 0.45, durations[i] * 0.45)
+            t_eff = max(0.05, t_eff)
+            offset = max(0.0, total_dur - t_eff)
+            out_label = "vout" if i == n - 1 else f"x{i}"
+            filters.append(
+                f"[{prev_label}][v{i}]xfade=transition={t_type}:"
+                f"duration={t_eff:.3f}:offset={offset:.3f}[{out_label}]"
+            )
+            total_dur = offset + durations[i]
+            prev_label = out_label
+
+    if audio_file is not None:
+        eff_audio_dur = min(audio_dur, total_dur) if audio_dur > 0 else total_dur
+        fi = min(max(0.0, float(audio_fade_in_sec)), eff_audio_dur * 0.4)
+        fo = min(max(0.0, float(audio_fade_out_sec)), eff_audio_dur * 0.4)
+        fo_start = max(0.0, eff_audio_dur - fo)
+        vol = max(0.05, min(2.0, float(audio_volume)))
+
+        a_chain = [
+            f"[{n}:a]atrim=0:{total_dur:.3f}",
+            "asetpts=PTS-STARTPTS",
+        ]
+        if abs(vol - 1.0) > 0.01:
+            a_chain.append(f"volume={vol:.3f}")
+        if fi > 0.01:
+            a_chain.append(f"afade=t=in:st=0:d={fi:.3f}")
+        if fo > 0.01:
+            a_chain.append(f"afade=t=out:st={fo_start:.3f}:d={fo:.3f}")
+        filters.append(",".join(a_chain) + "[aout]")
+
+    filter_complex = ";".join(filters)
+    requested = encoder if encoder else _default_encoder()
+    out_base = Path(output_path)
+    out_base.parent.mkdir(parents=True, exist_ok=True)
+
+    def _run_seq(enc: str) -> Path:
+        out_file = out_base.with_suffix(".mov" if enc == "prores_ks" else ".mp4")
+        cmd: list[str] = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+        for p in paths:
+            cmd.extend(["-i", str(p)])
+        if audio_file is not None:
+            cmd.extend(["-i", str(audio_file)])
+        cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]"])
+        if audio_file is not None:
+            cmd.extend(["-map", "[aout]"])
+        else:
+            cmd.append("-an")
+        cmd.extend(_build_video_encoder_args(enc, crf_or_cq))
+        if audio_file is not None:
+            if enc == "prores_ks":
+                cmd.extend(["-c:a", "pcm_s16le"])
+            else:
+                cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+        cmd.append(str(out_file))
+
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        except FileNotFoundError as exc:
+            raise RuntimeError("ffmpeg nicht gefunden – bitte installieren.") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("ffmpeg-Sequenz-Export hat das Timeout überschritten.") from exc
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg-Sequenz (Encoder '{enc}') endete mit Code {proc.returncode}: "
+                f"{proc.stderr.strip()}"
+            )
+        return out_file
+
+    fallback_triggered = False
+    try:
+        out_file = _run_seq(requested)
+        encoder_used = requested
+    except RuntimeError:
+        if requested == fallback_encoder:
+            raise
+        fallback_triggered = True
+        print(
+            f"[render_export] WARNUNG: Sequenz-Encoder '{requested}' fehlgeschlagen – "
+            f"Fallback auf '{fallback_encoder}'.",
+            file=sys.stderr,
+        )
+        out_file = _run_seq(fallback_encoder)
+        encoder_used = fallback_encoder
+
+    return {
+        "encoder_used": encoder_used,
+        "fallback_triggered": fallback_triggered,
+        "output_path": str(out_file),
+        "duration_sec": round(total_dur, 2),
+        "clips_count": n,
+        "transition_sec": round(t_sec, 2),
+        "transition_type": t_type,
+        "has_audio": audio_file is not None,
+        "width": target_w,
+        "height": target_h,
+        "fps": target_fps,
     }
 
 

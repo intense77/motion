@@ -115,11 +115,47 @@ def find_mat_onnx(models_dir: Optional[Path] = None) -> Optional[Path]:
     return candidates[0] if candidates else None
 
 
+def find_mat_safetensors(models_dir: Optional[Path] = None) -> Optional[Path]:
+    """Lokales MAT-Safetensors-Modell (z. B. ``MAT_Places512_G_fp16.safetensors``) suchen."""
+    mat_dir = (models_dir if models_dir is not None else _resolve_models_dir()) / "mat"
+    if not mat_dir.is_dir():
+        return None
+    candidates = sorted(p for p in mat_dir.glob("**/*.safetensors") if p.is_file())
+    if not candidates:
+        return None
+    for keyword in ("mat_places", "mat", "places"):
+        for cand in candidates:
+            if keyword in cand.name.lower():
+                return cand
+    return candidates[0]
+
+
+def _spandrel_mat_runtime_available() -> bool:
+    return (
+        importlib.util.find_spec("torch") is not None
+        and importlib.util.find_spec("spandrel") is not None
+        and importlib.util.find_spec("spandrel_extra_arches") is not None
+    )
+
+
+def find_mat_model(models_dir: Optional[Path] = None) -> Optional[Path]:
+    """Bevorzugtes verfügbares MAT-Modell suchen (Safetensors/Spandrel oder ONNX)."""
+    st = find_mat_safetensors(models_dir)
+    if st is not None and _spandrel_mat_runtime_available():
+        return st
+    ox = find_mat_onnx(models_dir)
+    if ox is not None and importlib.util.find_spec("onnxruntime") is not None:
+        return ox
+    return st or ox
+
+
 def mat_available(models_dir: Optional[Path] = None) -> bool:
-    """Schneller, importfreier Check, ob MAT-ONNX lokal lauffähig ist."""
-    if importlib.util.find_spec("onnxruntime") is None:
-        return False
-    return find_mat_onnx(models_dir) is not None
+    """Schneller, importfreier Check, ob MAT (Safetensors/Spandrel oder ONNX) lokal lauffähig ist."""
+    if _spandrel_mat_runtime_available() and find_mat_safetensors(models_dir) is not None:
+        return True
+    if importlib.util.find_spec("onnxruntime") is not None and find_mat_onnx(models_dir) is not None:
+        return True
+    return False
 
 
 def _find_lama_ts(lama_dir: Path) -> Optional[Path]:
@@ -235,6 +271,57 @@ def _run_mat_onnx(
         hwc = cv2.resize(hwc, (orig_w, orig_h), interpolation=cv2.INTER_CUBIC)
         out = np.ascontiguousarray(hwc.transpose(2, 0, 1))
     return out
+
+
+def _run_mat_spandrel(
+    model_file: Path,
+    img_work: Any,
+    mask_work: Any,
+    use_device: str,
+) -> tuple[Any, str]:
+    """MAT-Safetensors-Inferenz via Spandrel + PyTorch (float16 auf CUDA, float32 auf CPU)."""
+    import cv2
+    import numpy as np
+    import spandrel  # type: ignore  # noqa: PLC0415
+    import spandrel_extra_arches  # type: ignore  # noqa: PLC0415
+    import torch  # type: ignore  # noqa: PLC0415
+
+    if use_device.startswith("cuda") and not torch.cuda.is_available():
+        _log("[inpaint_worker] WARNUNG: CUDA nicht verfügbar – Fallback auf cpu.")
+        use_device = "cpu"
+
+    spandrel_extra_arches.install(ignore_duplicates=True)
+    dev = torch.device(use_device)
+    use_fp16 = dev.type == "cuda"
+
+    cache_key = ("mat_spandrel", str(model_file), use_device, use_fp16)
+    cached = _LAMA_MODEL_CACHE.get(cache_key)
+    if cached is None:
+        loader = spandrel.ModelLoader(device=dev)
+        desc = loader.load_from_file(str(model_file))
+        desc.eval()
+        if use_fp16 and getattr(desc, "supports_half", False):
+            desc.half()
+            model_dtype = torch.float16
+        else:
+            desc.float()
+            model_dtype = torch.float32
+        cached = (desc, model_dtype)
+        _LAMA_MODEL_CACHE[cache_key] = cached
+    else:
+        desc, model_dtype = cached
+
+    rgb = cv2.cvtColor(img_work, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    img_t = torch.from_numpy(
+        np.ascontiguousarray(rgb.transpose(2, 0, 1))
+    ).unsqueeze(0).to(device=dev, dtype=model_dtype)
+    mask_t = torch.from_numpy(
+        mask_work.astype(np.float32)
+    ).unsqueeze(0).unsqueeze(0).to(device=dev, dtype=model_dtype)
+
+    with torch.inference_mode():
+        out = desc(img_t, mask_t)
+    return out.detach().to(torch.float32).cpu().numpy(), use_device
 
 
 def _run_lama_torchscript(
@@ -372,17 +459,23 @@ def run_inpaint_job(
         backend_used = "opencv"
         use_device = "cpu"
     elif backend == "mat":
-        model_file = explicit_model if explicit_model else find_mat_onnx()
+        model_file = explicit_model if explicit_model else find_mat_model()
         if model_file is None or not model_file.is_file():
             _log(
-                f"[inpaint_worker] FEHLER: Kein lokales MAT-ONNX-Modell unter "
+                f"[inpaint_worker] FEHLER: Kein lokales MAT-Modell (.safetensors oder .onnx) unter "
                 f"{_resolve_models_dir() / 'mat'} gefunden."
             )
             sys.exit(EXIT_BACKEND_MISSING)
-        if importlib.util.find_spec("onnxruntime") is None:
-            _log("[inpaint_worker] FEHLER: onnxruntime fehlt für MAT-ONNX.")
-            sys.exit(EXIT_BACKEND_MISSING)
-        backend_used = "mat"
+        if model_file.suffix.lower() == ".safetensors":
+            if not _spandrel_mat_runtime_available():
+                _log("[inpaint_worker] FEHLER: torch + spandrel + spandrel-extra-arches fehlen für MAT-Safetensors.")
+                sys.exit(EXIT_BACKEND_MISSING)
+            backend_used = "mat_spandrel"
+        else:
+            if importlib.util.find_spec("onnxruntime") is None:
+                _log("[inpaint_worker] FEHLER: onnxruntime fehlt für MAT-ONNX.")
+                sys.exit(EXIT_BACKEND_MISSING)
+            backend_used = "mat"
     elif backend == "lama_onnx":
         model_file = explicit_model if explicit_model else _find_lama_onnx(lama_dir)
         if model_file is None or not model_file.is_file():
@@ -455,7 +548,11 @@ def run_inpaint_job(
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 assert model_file is not None
-                if backend_used == "mat":
+                if backend_used == "mat_spandrel":
+                    out_np, use_device = _run_mat_spandrel(
+                        model_file, img_work, mask_work, use_device
+                    )
+                elif backend_used == "mat":
                     out_np = _run_mat_onnx(model_file, img_work, mask_work, use_device)
                 elif backend_used == "lama_onnx":
                     out_np = _run_lama_onnx(model_file, img_work, mask_work, use_device)
